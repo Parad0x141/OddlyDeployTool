@@ -133,6 +133,9 @@ namespace OddlyDeployTool {
 		L"xaosopen.ddv",
 	};
 
+	static_assert(kOddyseeFiles.size() == 125,
+		"Abe's Oddysee requires exactly 125 files");
+
 	// Abe's Exoddus: 151 files, 11 .lvl, 139 .ddv and sounds.dat. Marker: st.lvl.
 	// TL.LVL is an unused test level and appears in no retail copy.
 	inline constexpr std::array<std::wstring_view, 151> kExoddusFiles = {
@@ -288,5 +291,23 @@ namespace OddlyDeployTool {
 		L"v1a4s01.ddv",
 		L"vision.ddv",
 	};
+
+	static_assert(kExoddusFiles.size() == 151,
+		"Abe's Exoddus requires exactly 151 files");
+
+	// The two sets must share no file name: a source is recognized by its
+	// marker file or by any file of its set.
+	constexpr bool SharesNoName(const auto& first, const auto& second)
+	{
+		for (const auto& lhs : first)
+			for (const auto& rhs : second)
+				if (lhs == rhs)
+					return false;
+
+		return true;
+	}
+
+	static_assert(SharesNoName(kOddyseeFiles, kExoddusFiles),
+		"the two game sets must share no file name");
 
 } // namespace
