@@ -12,8 +12,8 @@
 #include <string_view>
 #include <filesystem>
 #include <array>
-
-
+#include <expected>
+#include <unordered_set>
 
 
 // Windows app, so everything in this codebase will be wstring or wstring_view
@@ -49,28 +49,15 @@ namespace OddlyDeployTool
 			return false;
 		}
 
-		bool Deploy(const std::filesystem::path& stagingDirectory)
-		{
-			return false;
-		}
-
 
 	private:
 
 
-		std::filesystem::path m_workingDirectory;
+		std::unordered_set<std::wstring> m_runtimeFilesFound{};
+		std::unordered_set<std::wstring> m_gameFilesFound{};
 
-		static constexpr std::array<std::wstring_view, 3> kOddyseeFiles =
-		{
-			L"Sounds.dat"
 
-		};
-
-		static constexpr std::array<std::wstring_view, 3> kExoddusFiles =
-		{
-			L"WhatEvever.bleh"
-		};
-
+		
 
 	};
 
