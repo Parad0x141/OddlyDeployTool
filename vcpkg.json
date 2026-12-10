@@ -1,0 +1,9 @@
+{
+  "name": "oddly-deploy-tool",
+  "version": "0.1.0",
+  "description": "Deployment tool for Oddly: check game files and build a web release",
+  "builtin-baseline": "6ade29bbd5a4c7e99439ec52adbc63c073953a57",
+  "dependencies": [
+    "gtest"
+  ]
+}

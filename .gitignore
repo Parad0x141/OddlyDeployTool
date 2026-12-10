@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# vcpkg manifest install tree (gtest and friends, see vcpkg.json)
+vcpkg_installed/

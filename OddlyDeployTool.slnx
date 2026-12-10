@@ -3,5 +3,6 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="OddlyDeployTool/OddlyDeployTool.vcxproj" />
+  <Project Path="OddlyDeployTool/OddlyDeployTool.vcxproj" Id="0fbd1535-1fca-4562-9bca-a49930db4904" />
+  <Project Path="OddlyDeployTool.Tests/OddlyDeployTool.Tests.vcxproj" Id="b4e19c7d-52a8-4f3b-8e01-9d6c7a2f4b16" />
 </Solution>
