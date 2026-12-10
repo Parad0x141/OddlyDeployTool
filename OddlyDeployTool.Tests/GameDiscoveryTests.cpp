@@ -68,21 +68,65 @@ namespace
 }
 
 
-TEST(GameDiscovery, DefaultRootsAreStoreRoots)
+TEST(GameDiscovery, DefaultGogRootsAreStoreRoots)
 {
-	const auto roots = DefaultRoots();
+	const auto roots = DefaultGogRoots();
 
-	// Windows itself always answers, so the list is never empty
-	ASSERT_FALSE(roots.empty());
+	// Every default the GOG installers are documented to use
+	ASSERT_EQ(roots.size(), 4u);
 
 	for (const std::filesystem::path& root : roots)
 	{
 		EXPECT_TRUE(root.is_absolute()) << root.string();
 
 		// A root is a store location and never a game folder, which is
-		// what tells the discovery apart from the folder picker
-		EXPECT_EQ(root.filename().wstring(), L"GOG Games") << root.string();
+		// what tells the discovery apart from the folder picker: it is
+		// either the GOG Games folder of an offline installer, or the
+		// Games folder Galaxy keeps inside its own
+		const std::wstring leaf = root.filename().wstring();
+		EXPECT_TRUE(leaf == L"GOG Games" || leaf == L"Games")
+			<< root.string();
+
+		if (leaf == L"Games")
+			EXPECT_EQ(root.parent_path().filename().wstring(), L"GOG Galaxy")
+				<< root.string();
 	}
+}
+
+
+TEST(GameDiscovery, DefaultSteamGamesAreThePublishedFolderNames)
+{
+	const auto folders = DefaultSteamGames();
+
+	// One entry per program files root that answers, two published
+	// names in each of them: no colon, no apostrophe, the way Steam
+	// spells installdir for apps 15700 and 15710
+	ASSERT_FALSE(folders.empty());
+
+	std::size_t oddysee = 0;
+	std::size_t exoddus = 0;
+
+	for (const std::filesystem::path& folder : folders)
+	{
+		EXPECT_TRUE(folder.is_absolute()) << folder.string();
+
+		// A game folder always sits in the common folder of a library
+		EXPECT_EQ(folder.parent_path().filename().wstring(), L"common")
+			<< folder.string();
+
+		const std::wstring name = folder.filename().wstring();
+
+		if (name == L"Oddworld Abes Oddysee")
+			++oddysee;
+		else if (name == L"Oddworld Abes Exoddus")
+			++exoddus;
+		else
+			ADD_FAILURE() << "unexpected folder name: " << folder.string();
+	}
+
+	// Both names travel together, one of each per library root
+	EXPECT_EQ(oddysee, exoddus);
+	EXPECT_GE(oddysee, 1u);
 }
 
 

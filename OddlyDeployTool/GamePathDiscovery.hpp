@@ -25,6 +25,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_set>
 #include <vector>
@@ -77,24 +78,88 @@ namespace OddlyDeployTool
 	}
 
 
-	// Where the installers put things by default, and nowhere else. The
-	// list is deliberately short: guessing at every layout a store could
-	// invent is how a discovery ends up needing a parser, a registry
-	// walk and a test suite of its own
-	inline std::vector<std::filesystem::path> DefaultRoots()
+	// Where GOG puts its games by default, and nowhere else. Every
+	// root below is a documented default of a GOG installer, with its
+	// source written next to it. The roots are walked and FileChecker
+	// tells which folder of them is ours
+	inline std::vector<std::filesystem::path> DefaultGogRoots()
 	{
 		std::vector<std::filesystem::path> roots;
 
-		// GOG installs to <drive>\GOG Games and used Program Files (x86)
-		// before that. The drive is read from Windows, so no C: is
-		// written anywhere in this file
+		// <system drive>\GOG Games, the default of the offline backup
+		// installers, stated by GOG support in the 2019 installer
+		// thread and confirmed by installs found on disk. The drive
+		// comes from Windows, so no C: is written anywhere in this
+		// file
 		if (const auto windows = KnownFolder(FOLDERID_Windows))
 			roots.push_back(windows->root_path() / L"GOG Games");
 
 		if (const auto programFilesX86 = KnownFolder(FOLDERID_ProgramFilesX86))
+		{
+			// Program Files (x86)\GOG Galaxy\Games, the GOG Galaxy
+			// default, given by GOG moderators in the 2019 installer
+			// thread and in the 2021 library thread, and listed as
+			// such by TechSpot in 2021
+			roots.push_back(*programFilesX86 / L"GOG Galaxy" / L"Games");
+
+			// Program Files (x86)\GOG Games, where the offline
+			// installers put things before the drive root became
+			// the default, still named in the same 2019 thread
 			roots.push_back(*programFilesX86 / L"GOG Games");
+		}
+
+		// Program Files\GOG Galaxy\Games, the same Galaxy default
+		// reported on 64 bit Windows by users in the 2026 library
+		// thread. The known folder is asked for by its 64 bit id, so
+		// the answer does not depend on the bitness of this process
+		if (const auto programFilesX64 = KnownFolder(FOLDERID_ProgramFilesX64))
+			roots.push_back(*programFilesX64 / L"GOG Galaxy" / L"Games");
 
 		return roots;
+	}
+
+
+	// The two folders Steam really names for these games, taken from
+	// the installdir Steam publishes for apps 15700 and 15710 and
+	// checked against installs found on disk: no colon, no apostrophe,
+	// where GOG keeps the apostrophe. The library itself holds every
+	// game of the machine and is never walked, these folders are
+	// validated directly instead
+	inline std::vector<std::filesystem::path> DefaultSteamGames()
+	{
+		// The published installdir of the two apps, in the order the
+		// store lists them
+		const std::wstring_view gameFolders[] = {
+			L"Oddworld Abes Oddysee",
+			L"Oddworld Abes Exoddus",
+		};
+
+		// Both program files roots: the Steam installer writes to
+		// Program Files (x86) on 64 bit Windows and to Program Files
+		// on 32 bit Windows, which PCGamingWiki and the installer
+		// itself both document
+		const KNOWNFOLDERID libraries[] = {
+			FOLDERID_ProgramFilesX86,
+			FOLDERID_ProgramFilesX64,
+		};
+
+		std::vector<std::filesystem::path> folders;
+
+		for (const KNOWNFOLDERID& id : libraries)
+		{
+			const auto programFiles = KnownFolder(id);
+
+			if (!programFiles)
+				continue; // a machine without that root, no candidate
+
+			const std::filesystem::path library =
+				*programFiles / L"Steam" / L"steamapps" / L"common";
+
+			for (const std::wstring_view game : gameFolders)
+				folders.push_back(library / std::filesystem::path(game));
+		}
+
+		return folders;
 	}
 
 
@@ -208,19 +273,22 @@ namespace OddlyDeployTool
 	}
 
 
-	// Every game sitting in a default location, in the order the roots
-	// are trusted. Nothing is ever reported that FileChecker has not
-	// confirmed, and nothing outside these roots is even looked at
+	// Every game sitting in a default location. Nothing is ever
+	// reported that FileChecker has not confirmed, and nothing outside
+	// these paths is even looked at
 	inline std::vector<DiscoveredGame> DiscoverGames()
 	{
 		std::vector<DiscoveredGame> found;
 		std::unordered_set<std::wstring> seen;
 
-		for (const std::filesystem::path& root : DefaultRoots())
+		for (const std::filesystem::path& root : DefaultGogRoots())
 		{
 			for (const std::filesystem::path& folder : SubFolders(root))
 				ConfirmCandidate(folder, found, seen);
 		}
+
+		for (const std::filesystem::path& folder : DefaultSteamGames())
+			ConfirmCandidate(folder, found, seen);
 
 		return found;
 	}
