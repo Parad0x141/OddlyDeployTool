@@ -1,0 +1,235 @@
+// Tests for GamePathDiscovery: the default roots, what the folder
+// sources hand back, and the validation every candidate goes through
+// before it counts as a discovery.
+#include "GamePathDiscovery.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <fstream>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+	using namespace OddlyDeployTool;
+
+	// A throwaway folder under the system temp folder, removed when the
+	// test ends. Every test gets its own, so they cannot see each other
+	class Scratch
+	{
+	public:
+
+
+		explicit Scratch(const char* name)
+		{
+			static int counter = 0;
+			m_path = std::filesystem::temp_directory_path() /
+				("oddly-discovery-" + std::string(name) + "-" +
+					std::to_string(counter++));
+			std::filesystem::create_directories(m_path);
+		}
+
+
+		~Scratch()
+		{
+			std::error_code err;
+			std::filesystem::remove_all(m_path, err);
+		}
+
+
+		Scratch(const Scratch&) = delete;
+		Scratch& operator=(const Scratch&) = delete;
+
+
+		const std::filesystem::path& Path() const
+		{
+			return m_path;
+		}
+
+
+	private:
+
+
+		std::filesystem::path m_path;
+
+	};
+
+
+	// An empty file with that name inside that folder, the cheapest way
+	// to fake a complete game without shipping a single game file
+	void TouchFile(const std::filesystem::path& folder, const std::wstring& name)
+	{
+		std::ofstream file(folder / name, std::ios::binary);
+		file.put('\0');
+	}
+}
+
+
+TEST(GameDiscovery, DefaultRootsAreStoreRoots)
+{
+	const auto roots = DefaultRoots();
+
+	// Windows itself always answers, so the list is never empty
+	ASSERT_FALSE(roots.empty());
+
+	for (const std::filesystem::path& root : roots)
+	{
+		EXPECT_TRUE(root.is_absolute()) << root.string();
+
+		// A root is a store location and never a game folder, which is
+		// what tells the discovery apart from the folder picker
+		EXPECT_EQ(root.filename().wstring(), L"GOG Games") << root.string();
+	}
+}
+
+
+TEST(GameDiscovery, SubFoldersKeepsOnlyDirectories)
+{
+	Scratch scratch("subfolders");
+	std::filesystem::create_directories(scratch.Path() / "first");
+	std::filesystem::create_directories(scratch.Path() / "second");
+
+	std::ofstream file(scratch.Path() / "readme.txt", std::ios::binary);
+	file.put('\0');
+
+	const auto folders = SubFolders(scratch.Path());
+	ASSERT_EQ(folders.size(), 2u);
+
+	std::vector<std::wstring> names;
+	for (const std::filesystem::path& folder : folders)
+		names.push_back(folder.filename().wstring());
+
+	std::sort(names.begin(), names.end());
+	EXPECT_EQ(names[0], L"first");
+	EXPECT_EQ(names[1], L"second");
+}
+
+
+TEST(GameDiscovery, SubFoldersOfAMissingRootIsEmpty)
+{
+	// A root that cannot be read yields nothing, it is never an error:
+	// the caller simply has no candidate from that source
+	Scratch scratch("nosub");
+
+	EXPECT_TRUE(SubFolders(scratch.Path() / "nope").empty());
+}
+
+
+TEST(GameDiscovery, IdentifyGameFolderConfirmsACompleteOddysee)
+{
+	Scratch scratch("oddysee");
+	for (const std::wstring_view name : kOddyseeFiles)
+		TouchFile(scratch.Path(), std::wstring(name));
+
+	const auto kind = IdentifyGameFolder(scratch.Path());
+	ASSERT_TRUE(kind);
+	EXPECT_EQ(*kind, GameKind::Oddysee);
+}
+
+
+TEST(GameDiscovery, IdentifyGameFolderConfirmsACompleteExoddus)
+{
+	// The Exoddus list alone: the two lists share no name, so the
+	// Oddysee check cannot claim this folder first
+	Scratch scratch("exoddus");
+	for (const std::wstring_view name : kExoddusFiles)
+		TouchFile(scratch.Path(), std::wstring(name));
+
+	const auto kind = IdentifyGameFolder(scratch.Path());
+	ASSERT_TRUE(kind);
+	EXPECT_EQ(*kind, GameKind::Exoddus);
+}
+
+
+TEST(GameDiscovery, IdentifyGameFolderRefusesAFolderThatIsNotAGame)
+{
+	// Readable, empty, and neither game: Unknown is not an error, it is
+	// the answer to a folder that simply is not ours
+	Scratch scratch("notagame");
+
+	const auto kind = IdentifyGameFolder(scratch.Path());
+	ASSERT_TRUE(kind);
+	EXPECT_EQ(*kind, GameKind::Unknown);
+}
+
+
+TEST(GameDiscovery, IdentifyGameFolderFailsOnAMissingFolder)
+{
+	Scratch scratch("gone");
+
+	const auto kind = IdentifyGameFolder(scratch.Path() / "nope");
+	ASSERT_FALSE(kind) << "a folder that cannot be scanned is an error";
+}
+
+
+TEST(GameDiscovery, DedupKeyFoldsCaseAndParents)
+{
+	Scratch scratch("dedup");
+	const std::filesystem::path real = scratch.Path() / "game";
+	std::filesystem::create_directories(real / "sub");
+
+	const std::wstring plain = DedupKey(real);
+
+	// The same folder written three ways: as it stands, through a
+	// parent link, and in capitals
+	EXPECT_EQ(DedupKey(real / L"sub" / L".."), plain);
+
+	std::wstring capitals = real.wstring();
+	for (wchar_t& character : capitals)
+		character = static_cast<wchar_t>(std::towupper(character));
+
+	EXPECT_EQ(DedupKey(std::filesystem::path(capitals)), plain);
+}
+
+
+TEST(GameDiscovery, TheSameFolderIsReportedOnce)
+{
+	// Two roots can lead to the same folder, the same folder twice is
+	// still one game
+	Scratch scratch("dupe");
+	const std::filesystem::path game = scratch.Path() / "game";
+	std::filesystem::create_directories(game / "sub");
+	for (const std::wstring_view name : kOddyseeFiles)
+		TouchFile(game, std::wstring(name));
+
+	std::vector<DiscoveredGame> found;
+	std::unordered_set<std::wstring> seen;
+
+	ConfirmCandidate(game, found, seen);
+	ConfirmCandidate(game / L"sub" / L"..", found, seen);
+
+	ASSERT_EQ(found.size(), 1u);
+	EXPECT_EQ(found[0].kind, GameKind::Oddysee);
+	EXPECT_EQ(found[0].folder, game);
+}
+
+
+TEST(GameDiscovery, DiscoverGamesUnderFindsNothingInAnEmptyFolder)
+{
+	Scratch scratch("empty");
+
+	const auto found = DiscoverGamesUnder(scratch.Path());
+
+	EXPECT_TRUE(found.empty());
+}
+
+
+TEST(GameDiscovery, DiscoverGamesUnderFindsAGameInASubFolder)
+{
+	// The shape a folder picked by the user usually has: the game is
+	// one level down, not in the folder itself
+	Scratch scratch("library");
+	const std::filesystem::path game = scratch.Path() / "Oddworld";
+	std::filesystem::create_directories(game);
+	for (const std::wstring_view name : kExoddusFiles)
+		TouchFile(game, std::wstring(name));
+
+	const auto found = DiscoverGamesUnder(scratch.Path());
+
+	ASSERT_EQ(found.size(), 1u);
+	EXPECT_EQ(found[0].kind, GameKind::Exoddus);
+	EXPECT_EQ(found[0].folder, game);
+}

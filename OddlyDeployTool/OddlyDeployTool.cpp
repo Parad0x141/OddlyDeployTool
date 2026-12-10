@@ -1,20 +1,60 @@
-// OddlyDeployTool.cpp : Ce fichier contient la fonction 'main'. L'exécution du programme commence et se termine à cet endroit.
+// OddlyDeployTool.cpp : the entry point of the tool.
 //
+// Right now it only prints what the discovery finds on this machine,
+// which is the quickest way to see the whole chain run: registry, known
+// folders, VDF parsing, then FileChecker as the judge. The real
+// interface comes later and will replace this probe.
 
+#include <cstddef>
 #include <iostream>
+#include <string>
+
+#include "GamePathDiscovery.hpp"
+
+namespace
+{
+	// Wide text as UTF8, the console reads that back as it stands.
+	// Same two pass dance as the UTF8 reader of the discovery
+	std::string AsUtf8(const std::wstring& text)
+	{
+		if (text.empty())
+			return {};
+
+		const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+			static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+
+		if (needed <= 0)
+			return {};
+
+		std::string utf8(static_cast<std::size_t>(needed), '\0');
+		WideCharToMultiByte(CP_UTF8, 0, text.data(),
+			static_cast<int>(text.size()), utf8.data(), needed, nullptr, nullptr);
+
+		return utf8;
+	}
+}
 
 int main()
 {
-    std::cout << "Hello World!\n";
+	// Folder names carry accents, the console has to be told to read
+	// UTF8 before anything is printed
+	SetConsoleOutputCP(CP_UTF8);
+
+	const auto games = OddlyDeployTool::DiscoverGames();
+
+	if (games.empty())
+	{
+		std::cout << "No game found on this machine.\n";
+		return 0;
+	}
+
+	for (const auto& game : games)
+	{
+		const char* label =
+			game.kind == OddlyDeployTool::GameKind::Oddysee ? "Oddysee  " : "Exoddus ";
+
+		std::cout << label << AsUtf8(game.folder.wstring()) << '\n';
+	}
+
+	return 0;
 }
-
-// Exécuter le programme : Ctrl+F5 ou menu Déboguer > Exécuter sans débogage
-// Déboguer le programme : F5 ou menu Déboguer > Démarrer le débogage
-
-// Astuces pour bien démarrer : 
-//   1. Utilisez la fenêtre Explorateur de solutions pour ajouter des fichiers et les gérer.
-//   2. Utilisez la fenêtre Team Explorer pour vous connecter au contrôle de code source.
-//   3. Utilisez la fenêtre Sortie pour voir la sortie de la génération et d'autres messages.
-//   4. Utilisez la fenêtre Liste d'erreurs pour voir les erreurs.
-//   5. Accédez à Projet > Ajouter un nouvel élément pour créer des fichiers de code, ou à Projet > Ajouter un élément existant pour ajouter des fichiers de code existants au projet.
-//   6. Pour rouvrir ce projet plus tard, accédez à Fichier > Ouvrir > Projet et sélectionnez le fichier .sln.

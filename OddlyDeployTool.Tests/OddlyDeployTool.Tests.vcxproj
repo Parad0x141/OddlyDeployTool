@@ -170,11 +170,13 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="FileCheckerTests.cpp" />
+    <ClCompile Include="GameDiscoveryTests.cpp" />
     <ClCompile Include="ISOReaderTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\OddlyDeployTool\FileChecker.hpp" />
     <ClInclude Include="..\OddlyDeployTool\GameFiles.hpp" />
+    <ClInclude Include="..\OddlyDeployTool\GamePathDiscovery.hpp" />
     <ClInclude Include="..\OddlyDeployTool\ISOReader.hpp" />
   </ItemGroup>
   <ItemGroup>

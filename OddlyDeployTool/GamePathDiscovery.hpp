@@ -1,0 +1,228 @@
+#pragma once
+
+// The discovery reads the default install locations of the stores and
+// nothing else. No registry, no store specific file format, nothing
+// that a store update could quietly break: a game that lives elsewhere
+// is found with the folder picker, and that is the whole design.
+//
+// The Win32 include still comes in, for the known folders, so the two
+// macros that keep its min and max from shadowing the std:: ones have
+// to be in place before it, in every translation unit.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+#include <knownfolders.h> // FOLDERID_ProgramFilesX86, FOLDERID_Windows
+#include <objbase.h>      // CoTaskMemFree, the pair of SHGetKnownFolderPath
+#include <shlobj.h>       // SHGetKnownFolderPath
+
+#include <cwctype>
+#include <expected>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <unordered_set>
+#include <vector>
+
+#include "FileChecker.hpp" // The judge: a folder is a game only when it says so
+
+
+namespace OddlyDeployTool
+{
+
+	// Which of the two games a folder turned out to hold
+	enum class GameKind
+	{
+		Oddysee,
+		Exoddus,
+
+		// A folder that read back fine and holds neither game. The error
+		// channel of std::expected stays reserved for a folder that could
+		// not be scanned at all, which is a different kind of bad news
+		Unknown,
+	};
+
+
+	// A folder FileChecker confirmed. Nothing else ever reaches the rest
+	// of the tool, a folder that merely exists is not a discovery
+	struct DiscoveredGame
+	{
+		GameKind kind = GameKind::Unknown;
+		std::filesystem::path folder;
+	};
+
+
+	// A known folder of the system, whatever the language or the drive:
+	// a hard coded C:\Program Files (x86) dies on a German Windows and
+	// on a machine whose system drive is not C:
+	inline std::expected<std::filesystem::path, std::error_code> KnownFolder(
+		REFKNOWNFOLDERID id)
+	{
+		PWSTR raw = nullptr;
+		const HRESULT result = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, nullptr, &raw);
+
+		if (FAILED(result))
+			return std::unexpected(std::error_code(static_cast<int>(result),
+				std::system_category()));
+
+		const std::filesystem::path folder(raw);
+		CoTaskMemFree(raw); // Windows allocated it, Windows frees it
+
+		return folder;
+	}
+
+
+	// Where the installers put things by default, and nowhere else. The
+	// list is deliberately short: guessing at every layout a store could
+	// invent is how a discovery ends up needing a parser, a registry
+	// walk and a test suite of its own
+	inline std::vector<std::filesystem::path> DefaultRoots()
+	{
+		std::vector<std::filesystem::path> roots;
+
+		// GOG installs to <drive>\GOG Games and used Program Files (x86)
+		// before that. The drive is read from Windows, so no C: is
+		// written anywhere in this file
+		if (const auto windows = KnownFolder(FOLDERID_Windows))
+			roots.push_back(windows->root_path() / L"GOG Games");
+
+		if (const auto programFilesX86 = KnownFolder(FOLDERID_ProgramFilesX86))
+			roots.push_back(*programFilesX86 / L"GOG Games");
+
+		return roots;
+	}
+
+
+	// The immediate sub folders of a root, errors ignored: a root that
+	// cannot be read simply yields nothing, and a missing one does too
+	inline std::vector<std::filesystem::path> SubFolders(
+		const std::filesystem::path& root)
+	{
+		std::vector<std::filesystem::path> folders;
+		std::error_code err;
+
+		const std::filesystem::directory_iterator end{};
+
+		for (std::filesystem::directory_iterator it(root, err); it != end;
+			it.increment(err))
+		{
+			if (err)
+				break;
+
+			const bool isDirectory = it->is_directory(err);
+
+			if (err)
+				break;
+
+			if (isDirectory)
+				folders.push_back(it->path());
+		}
+
+		return folders;
+	}
+
+
+	// The same folder can be reached from two roots: fold it to a
+	// canonical, lower case string so the set of seen folders sees a
+	// single entry
+	inline std::wstring DedupKey(const std::filesystem::path& folder)
+	{
+		std::error_code err;
+		const std::filesystem::path canonical =
+			std::filesystem::weakly_canonical(folder, err);
+
+		// A folder that cannot be canonicalised still has to be deduped,
+		// the path as it stands is the best identity available
+		const std::filesystem::path& usable = err ? folder : canonical;
+
+		std::wstring key = usable.wstring();
+
+		for (wchar_t& character : key)
+			character = static_cast<wchar_t>(std::towlower(character));
+
+		return key;
+	}
+
+
+	// The judge for one folder: a folder is a game only when
+	// FileChecker says so, and this is the single way a folder becomes a
+	// discovery anywhere in the tool, whether it came from the default
+	// roots or from the user's own hands
+	inline std::expected<GameKind, std::error_code> IdentifyGameFolder(
+		const std::filesystem::path& folder)
+	{
+		FileChecker checker;
+
+		if (auto scanned = checker.GetGameFiles(folder); !scanned)
+			return std::unexpected(scanned.error());
+
+		if (checker.ValidateAOGameFiles())
+			return GameKind::Oddysee;
+
+		if (checker.ValidateAEGameFiles())
+			return GameKind::Exoddus;
+
+		return GameKind::Unknown;
+	}
+
+
+	// One candidate folder through the judge, appended to the list only
+	// when FileChecker confirms a game and only once per real folder
+	inline void ConfirmCandidate(const std::filesystem::path& folder,
+		std::vector<DiscoveredGame>& out,
+		std::unordered_set<std::wstring>& seen)
+	{
+		if (!seen.insert(DedupKey(folder)).second)
+			return; // the same folder reached from two sources
+
+		const auto kind = IdentifyGameFolder(folder);
+
+		if (!kind || *kind == GameKind::Unknown)
+			return; // a candidate less, never an error
+
+		out.push_back({ *kind, folder });
+	}
+
+
+	// The games one folder holds: the folder itself, then each of its
+	// immediate sub folders, which is the shape a folder picked by the
+	// user usually has. This is what the folder picker calls when the
+	// default roots came up empty, and it is the only other way in
+	inline std::vector<DiscoveredGame> DiscoverGamesUnder(
+		const std::filesystem::path& folder)
+	{
+		std::vector<DiscoveredGame> found;
+		std::unordered_set<std::wstring> seen;
+
+		ConfirmCandidate(folder, found, seen);
+
+		for (const std::filesystem::path& sub : SubFolders(folder))
+			ConfirmCandidate(sub, found, seen);
+
+		return found;
+	}
+
+
+	// Every game sitting in a default location, in the order the roots
+	// are trusted. Nothing is ever reported that FileChecker has not
+	// confirmed, and nothing outside these roots is even looked at
+	inline std::vector<DiscoveredGame> DiscoverGames()
+	{
+		std::vector<DiscoveredGame> found;
+		std::unordered_set<std::wstring> seen;
+
+		for (const std::filesystem::path& root : DefaultRoots())
+		{
+			for (const std::filesystem::path& folder : SubFolders(root))
+				ConfirmCandidate(folder, found, seen);
+		}
+
+		return found;
+	}
+
+} // namespace OddlyDeployTool
