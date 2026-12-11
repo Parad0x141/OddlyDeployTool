@@ -1,9 +1,10 @@
 #pragma once
 
-// The discovery reads the default install locations of the stores and
-// nothing else. No registry, no store specific file format, nothing
-// that a store update could quietly break: a game that lives elsewhere
-// is found with the folder picker, and that is the whole design.
+// No black magic here. The discovery reads the default install
+// locations of the stores and nothing else. No registry, no store
+// specific file format, nothing that a store update could quietly
+// break: a game that lives elsewhere is found with the folder
+// picker, and that is the whole design.
 //
 // The Win32 include still comes in, for the known folders, so the two
 // macros that keep its min and max from shadowing the std:: ones have
@@ -226,10 +227,10 @@ namespace OddlyDeployTool
 		if (auto scanned = checker.GetGameFiles(folder); !scanned)
 			return std::unexpected(scanned.error());
 
-		if (checker.ValidateAOGameFiles())
+		if (checker.ValidateOddyseeFiles())
 			return GameKind::Oddysee;
 
-		if (checker.ValidateAEGameFiles())
+		if (checker.ValidateExoddusFiles())
 			return GameKind::Exoddus;
 
 		return GameKind::Unknown;

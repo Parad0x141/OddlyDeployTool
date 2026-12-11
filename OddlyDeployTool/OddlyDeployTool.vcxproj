@@ -149,10 +149,11 @@
     <ClCompile Include="OddlyDeployTool.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="Deploy.hpp" />
     <ClInclude Include="FileChecker.hpp" />
-    <ClInclude Include="GameFiles.hpp" />
     <ClInclude Include="GamePathDiscovery.hpp" />
     <ClInclude Include="ISOReader.hpp" />
+    <ClInclude Include="RequiredFiles.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

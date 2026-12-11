@@ -11,7 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "GameFiles.hpp" // Game file definition. Everything needed for a full playtrough.
+#include "RequiredFiles.hpp" // Game and runtime file definition. Everything needed for a full playthrough.
 
 
 // Windows app, so everything in this codebase will be wstring or wstring_view
@@ -47,21 +47,21 @@ namespace OddlyDeployTool
 		// The folder is read first, the answer comes second: the read is
 		// the only part that can fail, a folder that reads fine and
 		// lacks files is a plain answer and not an error
-		std::expected<void, std::error_code> GetRuntimeFiles(
+		std::expected<void, std::error_code> GetServerRuntimeFiles(
 			const std::filesystem::path& directory)
 		{
-			return ScanFolder(directory, m_runtimeFilesFound);
+			return ScanFolder(directory, m_serverRuntimeFound);
 		}
 
 
 		// Expect 7 files: an empty list is a complete runtime
-		std::expected<void, MissingFiles> ValidateOddlyRuntime() const
+		std::expected<void, MissingFiles> ValidateServerRuntimeFiles() const
 		{
 			MissingFiles missingFiles{};
 
-			for (const std::wstring_view file : kRuntimeFiles)
+			for (const std::wstring_view file : kServerRuntimeFiles)
 			{
-				if (!m_runtimeFilesFound.contains(std::wstring(file)))
+				if (!m_serverRuntimeFound.contains(std::wstring(file)))
 					missingFiles.emplace_back(file);
 			}
 
@@ -74,14 +74,14 @@ namespace OddlyDeployTool
 
 
 		// Expect 125 files
-		std::expected<void, MissingFiles> ValidateAOGameFiles() const
+		std::expected<void, MissingFiles> ValidateOddyseeFiles() const
 		{
 			return ValidateSet(kOddyseeFiles);
 		}
 
 
 		// Expect 151 files, including sounds.dat
-		std::expected<void, MissingFiles> ValidateAEGameFiles() const
+		std::expected<void, MissingFiles> ValidateExoddusFiles() const
 		{
 			return ValidateSet(kExoddusFiles);
 		}
@@ -172,23 +172,7 @@ namespace OddlyDeployTool
 
 
 		std::unordered_set<std::wstring> m_gameFilesFound{};
-		std::unordered_set<std::wstring> m_runtimeFilesFound{};
-
-
-		// The seven files a static http server must hand out for a game
-		// to run: the two pages, the engine, the logo and the iso
-		// reader. The release ships two more, the local server scripts,
-		// which a remote server never serves
-		static constexpr std::array<std::wstring_view, 7> kRuntimeFiles =
-		{
-			L"index.html",
-			L"index2.html",
-			L"oddly-logo.webp",
-			L"iso.js",
-			L"app.js",
-			L"relive.js",
-			L"relive.wasm"
-		};
+		std::unordered_set<std::wstring> m_serverRuntimeFound{};
 
 	};
 

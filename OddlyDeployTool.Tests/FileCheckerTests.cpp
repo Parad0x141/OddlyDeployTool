@@ -66,11 +66,11 @@ TEST(FileChecker, EmptyScanReportsEveryRequiredFile)
 	FileChecker checker;
 	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
 
-	const auto ao = checker.ValidateAOGameFiles();
+	const auto ao = checker.ValidateOddyseeFiles();
 	ASSERT_FALSE(ao) << "an empty folder is no complete Oddysee";
 	EXPECT_EQ(ao.error().size(), 125u);
 
-	const auto ae = checker.ValidateAEGameFiles();
+	const auto ae = checker.ValidateExoddusFiles();
 	ASSERT_FALSE(ae) << "an empty folder is no complete Exoddus";
 	EXPECT_EQ(ae.error().size(), 151u);
 }
@@ -87,8 +87,8 @@ TEST(FileChecker, ACompleteSetValidatesForBothGames)
 	FileChecker checker;
 	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
 
-	EXPECT_TRUE(checker.ValidateAOGameFiles());
-	EXPECT_TRUE(checker.ValidateAEGameFiles());
+	EXPECT_TRUE(checker.ValidateOddyseeFiles());
+	EXPECT_TRUE(checker.ValidateExoddusFiles());
 }
 
 
@@ -101,7 +101,7 @@ TEST(FileChecker, UppercaseNamesAreFoldedOnTheWayIn)
 	FileChecker checker;
 	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
 
-	const auto ao = checker.ValidateAOGameFiles();
+	const auto ao = checker.ValidateOddyseeFiles();
 	ASSERT_FALSE(ao);
 	EXPECT_EQ(ao.error().size(), 124u) << "S1.LVL must count as s1.lvl";
 }
@@ -117,10 +117,10 @@ TEST(FileChecker, ASecondScanReplacesTheFirst)
 
 	FileChecker checker;
 	ASSERT_TRUE(checker.GetGameFiles(complete.Path()));
-	ASSERT_TRUE(checker.ValidateAOGameFiles());
+	ASSERT_TRUE(checker.ValidateOddyseeFiles());
 
 	ASSERT_TRUE(checker.GetGameFiles(empty.Path()));
-	EXPECT_FALSE(checker.ValidateAOGameFiles())
+	EXPECT_FALSE(checker.ValidateOddyseeFiles())
 		<< "two scans must never be merged into one set";
 }
 
@@ -167,9 +167,9 @@ TEST(FileChecker, ACompleteRuntimeValidates)
 		dir.Touch(name);
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetRuntimeFiles(dir.Path()));
+	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
 
-	EXPECT_TRUE(checker.ValidateOddlyRuntime())
+	EXPECT_TRUE(checker.ValidateServerRuntimeFiles())
 		<< "seven files in, no missing file out";
 }
 
@@ -185,9 +185,9 @@ TEST(FileChecker, ARuntimeMissingOneFileReportsIt)
 	}
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetRuntimeFiles(dir.Path()));
+	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
 
-	const auto runtime = checker.ValidateOddlyRuntime();
+	const auto runtime = checker.ValidateServerRuntimeFiles();
 	ASSERT_FALSE(runtime) << "a runtime without the engine cannot run";
 	ASSERT_EQ(runtime.error().size(), 1u);
 	EXPECT_EQ(runtime.error()[0], L"relive.wasm");
@@ -209,9 +209,9 @@ TEST(FileChecker, RuntimeNamesAreFoldedOnTheWayIn)
 	}
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetRuntimeFiles(dir.Path()));
+	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
 
-	EXPECT_TRUE(checker.ValidateOddlyRuntime());
+	EXPECT_TRUE(checker.ValidateServerRuntimeFiles());
 }
 
 
@@ -221,7 +221,7 @@ TEST(FileChecker, ScanningAMissingRuntimeDirectoryFails)
 		std::filesystem::temp_directory_path() / "oddly-no-such-runtime";
 
 	FileChecker checker;
-	EXPECT_FALSE(checker.GetRuntimeFiles(missing));
+	EXPECT_FALSE(checker.GetServerRuntimeFiles(missing));
 }
 
 
@@ -238,8 +238,8 @@ TEST(FileChecker, ASubFolderIsWalkedOverNeverEntered)
 	std::filesystem::create_directories(dir.Path() / "assets");
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetRuntimeFiles(dir.Path()))
+	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()))
 		<< "a sub folder must not stop the scan or hang it";
 
-	EXPECT_TRUE(checker.ValidateOddlyRuntime());
+	EXPECT_TRUE(checker.ValidateServerRuntimeFiles());
 }

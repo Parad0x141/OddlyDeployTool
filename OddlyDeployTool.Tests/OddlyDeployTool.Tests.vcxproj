@@ -174,10 +174,11 @@
     <ClCompile Include="ISOReaderTests.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\OddlyDeployTool\Deploy.hpp" />
     <ClInclude Include="..\OddlyDeployTool\FileChecker.hpp" />
-    <ClInclude Include="..\OddlyDeployTool\GameFiles.hpp" />
     <ClInclude Include="..\OddlyDeployTool\GamePathDiscovery.hpp" />
     <ClInclude Include="..\OddlyDeployTool\ISOReader.hpp" />
+    <ClInclude Include="..\OddlyDeployTool\RequiredFiles.hpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="fixtures\joliet.iso" />

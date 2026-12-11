@@ -3,7 +3,9 @@
 #include <array>
 #include <string_view>
 
-namespace OddlyDeployTool {
+namespace OddlyDeployTool
+{
+
 	// Abe's Oddysee: 125 files, 14 .lvl and 111 .ddv. Marker: s1.lvl.
 	inline constexpr std::array<std::wstring_view, 125> kOddyseeFiles = {
 		L"abemorph.ddv",
@@ -296,7 +298,23 @@ namespace OddlyDeployTool {
 		"Abe's Exoddus requires exactly 151 files");
 
 
+	// The seven files a static http server must hand out for a game
+	// to run: the two pages, the engine, the logo and the iso
+	// reader. The release ships two more, the local server scripts,
+	// which a remote server never serves
+	inline constexpr std::array<std::wstring_view, 7> kServerRuntimeFiles =
+	{
+		L"index.html",
+		L"index2.html",
+		L"oddly-logo.webp",
+		L"iso.js",
+		L"app.js",
+		L"relive.js",
+		L"relive.wasm"
+	};
 
+	static_assert(kServerRuntimeFiles.size() == 7,
+		"The server runtime requires exactly 7 files");
 
 
 	// The two sets must share no file name: a source is recognized by its
@@ -314,4 +332,4 @@ namespace OddlyDeployTool {
 	static_assert(SharesNoName(kOddyseeFiles, kExoddusFiles),
 		"the two game sets must share no file name");
 
-} // namespace
+} // namespace OddlyDeployTool
