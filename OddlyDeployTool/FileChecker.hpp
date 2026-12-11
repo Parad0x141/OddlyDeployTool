@@ -44,6 +44,35 @@ namespace OddlyDeployTool
 		}
 
 
+		// The folder is read first, the answer comes second: the read is
+		// the only part that can fail, a folder that reads fine and
+		// lacks files is a plain answer and not an error
+		std::expected<void, std::error_code> GetRuntimeFiles(
+			const std::filesystem::path& directory)
+		{
+			return ScanFolder(directory, m_runtimeFilesFound);
+		}
+
+
+		// Expect 7 files: an empty list is a complete runtime
+		std::expected<void, MissingFiles> ValidateOddlyRuntime() const
+		{
+			MissingFiles missingFiles{};
+
+			for (const std::wstring_view file : kRuntimeFiles)
+			{
+				if (!m_runtimeFilesFound.contains(std::wstring(file)))
+					missingFiles.emplace_back(file);
+			}
+
+			if (!missingFiles.empty())
+				return std::unexpected(std::move(missingFiles));
+
+			// Empty validation result is success
+			return {};
+		}
+
+
 		// Expect 125 files
 		std::expected<void, MissingFiles> ValidateAOGameFiles() const
 		{
@@ -61,11 +90,26 @@ namespace OddlyDeployTool
 		std::expected<void, std::error_code> GetGameFiles(
 			const std::filesystem::path& directory)
 		{
-			// A second scan replaces the first one, it never unions two folders
-			m_gameFilesFound.clear();
+			return ScanFolder(directory, m_gameFilesFound);
+		}
+
+
+	private:
+
+
+		// The one scan, shared by the game files and by the runtime:
+		// the set is folded on the way in, so the comparison against
+		// the lists is case insensitive, like the loader does it, and
+		// a second scan replaces the first one, it never unions two
+		// folders. Only regular files count, a sub folder is walked
+		// over without being entered
+		static std::expected<void, std::error_code> ScanFolder(
+			const std::filesystem::path& directory,
+			std::unordered_set<std::wstring>& found)
+		{
+			found.clear();
 
 			std::error_code err;
-
 			std::filesystem::directory_iterator it(directory, err);
 
 			if (err)
@@ -84,7 +128,7 @@ namespace OddlyDeployTool
 				{
 					std::wstring filename = it->path().filename().wstring();
 					ToLowerInPlace(filename);
-					m_gameFilesFound.insert(std::move(filename));
+					found.insert(std::move(filename));
 				}
 
 				it.increment(err);
@@ -97,13 +141,9 @@ namespace OddlyDeployTool
 		}
 
 
-	private:
-
-
-		// The required lists are lowercase, disk and image file names are not
-		// guaranteed to be: a CD image reads back uppercase. The set is folded
-		// on the way in, so the comparison against the lists is case
-		// insensitive, like the loader does it.
+		// The required lists are lowercase, disk and image file names are
+		// not guaranteed to be: a CD image reads back uppercase. Folding
+		// on the way in is what makes the comparison case insensitive
 		static void ToLowerInPlace(std::wstring& text)
 		{
 			for (wchar_t& character : text)
@@ -132,6 +172,23 @@ namespace OddlyDeployTool
 
 
 		std::unordered_set<std::wstring> m_gameFilesFound{};
+		std::unordered_set<std::wstring> m_runtimeFilesFound{};
+
+
+		// The seven files a static http server must hand out for a game
+		// to run: the two pages, the engine, the logo and the iso
+		// reader. The release ships two more, the local server scripts,
+		// which a remote server never serves
+		static constexpr std::array<std::wstring_view, 7> kRuntimeFiles =
+		{
+			L"index.html",
+			L"index2.html",
+			L"oddly-logo.webp",
+			L"iso.js",
+			L"app.js",
+			L"relive.js",
+			L"relive.wasm"
+		};
 
 	};
 
