@@ -135,20 +135,20 @@ TEST(FileChecker, ScanningAMissingDirectoryFails)
 }
 
 
-TEST(FileChecker, FileExistNeverThrows)
+TEST(FileChecker, ExistsNeverThrows)
 {
 	FileChecker checker;
-	EXPECT_TRUE(checker.FileExist(std::filesystem::temp_directory_path()));
-	EXPECT_FALSE(checker.FileExist(
+	EXPECT_TRUE(checker.Exists(std::filesystem::temp_directory_path()));
+	EXPECT_FALSE(checker.Exists(
 		std::filesystem::temp_directory_path() / "oddly-no-such-file"));
 }
 
 
-// The runtime contract, written out on purpose: the test fails if the
+// The release contract, written out on purpose: the test fails if the
 // list in FileChecker ever changes without the intent being obvious
 namespace
 {
-	const std::wstring kRuntimeNames[] = {
+	const std::wstring kReleaseNames[] = {
 		L"index.html",
 		L"index2.html",
 		L"oddly-logo.webp",
@@ -156,72 +156,44 @@ namespace
 		L"app.js",
 		L"relive.js",
 		L"relive.wasm",
+		L"run_local_server.py",
+		L"run_local_server.bat",
 	};
 }
 
 
-TEST(FileChecker, ACompleteRuntimeValidates)
+TEST(FileChecker, ACompleteReleaseValidates)
 {
 	TempDir dir;
-	for (const std::wstring& name : kRuntimeNames)
+	for (const std::wstring& name : kReleaseNames)
 		dir.Touch(name);
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
+	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()));
 
-	EXPECT_TRUE(checker.ValidateServerRuntimeFiles())
-		<< "seven files in, no missing file out";
+	EXPECT_TRUE(checker.ValidateReleaseFiles())
+		<< "nine files in, no missing file out";
 }
 
 
-TEST(FileChecker, ARuntimeMissingOneFileReportsIt)
+TEST(FileChecker, AReleaseMissingOneFileReportsIt)
 {
 	TempDir dir;
-	for (const std::wstring& name : kRuntimeNames)
+	for (const std::wstring& name : kReleaseNames)
 	{
-		// Everything except relive.wasm, the engine itself
-		if (name != L"relive.wasm")
+		// Everything but the local server script a user runs offline
+		if (name != L"run_local_server.py")
 			dir.Touch(name);
 	}
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
+	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()));
 
-	const auto runtime = checker.ValidateServerRuntimeFiles();
-	ASSERT_FALSE(runtime) << "a runtime without the engine cannot run";
-	ASSERT_EQ(runtime.error().size(), 1u);
-	EXPECT_EQ(runtime.error()[0], L"relive.wasm");
-}
-
-
-TEST(FileChecker, RuntimeNamesAreFoldedOnTheWayIn)
-{
-	// The same case insensitivity as the game files: a folder copied
-	// from somewhere that capitalises names still validates
-	TempDir dir;
-	for (const std::wstring& name : kRuntimeNames)
-	{
-		std::wstring upper = name;
-		for (wchar_t& character : upper)
-			character = static_cast<wchar_t>(std::towupper(character));
-
-		dir.Touch(upper);
-	}
-
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()));
-
-	EXPECT_TRUE(checker.ValidateServerRuntimeFiles());
-}
-
-
-TEST(FileChecker, ScanningAMissingRuntimeDirectoryFails)
-{
-	const std::filesystem::path missing =
-		std::filesystem::temp_directory_path() / "oddly-no-such-runtime";
-
-	FileChecker checker;
-	EXPECT_FALSE(checker.GetServerRuntimeFiles(missing));
+	const auto release = checker.ValidateReleaseFiles();
+	ASSERT_FALSE(release)
+		<< "a release without its local server cannot run offline";
+	ASSERT_EQ(release.error().size(), 1u);
+	EXPECT_EQ(release.error()[0], L"run_local_server.py");
 }
 
 
@@ -230,16 +202,16 @@ TEST(FileChecker, ASubFolderIsWalkedOverNeverEntered)
 	// Regression: the increment used to sit inside the regular file
 	// branch, so any entry that was not a regular file spun the scan
 	// forever. A sub folder must be stepped over, and it must never
-	// count as a runtime file
+	// count as a release file
 	TempDir dir;
-	for (const std::wstring& name : kRuntimeNames)
+	for (const std::wstring& name : kReleaseNames)
 		dir.Touch(name);
 
 	std::filesystem::create_directories(dir.Path() / "assets");
 
 	FileChecker checker;
-	ASSERT_TRUE(checker.GetServerRuntimeFiles(dir.Path()))
+	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()))
 		<< "a sub folder must not stop the scan or hang it";
 
-	EXPECT_TRUE(checker.ValidateServerRuntimeFiles());
+	EXPECT_TRUE(checker.ValidateReleaseFiles());
 }

@@ -298,11 +298,12 @@ namespace OddlyDeployTool
 		"Abe's Exoddus requires exactly 151 files");
 
 
-	// The seven files a static http server must hand out for a game
-	// to run: the two pages, the engine, the logo and the iso
-	// reader. The release ships two more, the local server scripts,
-	// which a remote server never serves
-	inline constexpr std::array<std::wstring_view, 7> kServerRuntimeFiles =
+	// The nine files the release writes to the destination, and
+	// nothing else. The two local server scripts at the end are for a
+	// folder the user runs offline: an online deployment copies
+	// everything but those two, which is the only difference between
+	// the two play modes
+	inline constexpr std::array<std::wstring_view, 9> kReleaseFiles =
 	{
 		L"index.html",
 		L"index2.html",
@@ -310,11 +311,13 @@ namespace OddlyDeployTool
 		L"iso.js",
 		L"app.js",
 		L"relive.js",
-		L"relive.wasm"
+		L"relive.wasm",
+		L"run_local_server.py",
+		L"run_local_server.bat"
 	};
 
-	static_assert(kServerRuntimeFiles.size() == 7,
-		"The server runtime requires exactly 7 files");
+	static_assert(kReleaseFiles.size() == 9,
+		"The release requires exactly 9 files");
 
 
 	// The two sets must share no file name: a source is recognized by its

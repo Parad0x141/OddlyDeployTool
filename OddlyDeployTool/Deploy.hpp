@@ -31,7 +31,6 @@ namespace OddlyDeployTool
 
 	enum class DeployError : uint8_t
 	{
-
 		SourceIncomplete,
 		DestinationTaken,
 		BadDestination,
@@ -50,7 +49,7 @@ namespace OddlyDeployTool
 		std::error_code err{};
 
 		const std::filesystem::file_status fileStatus = std::filesystem::symlink_status(destination, err);
-		
+
 		if (err)
 			return std::unexpected(err);
 
@@ -80,10 +79,5 @@ namespace OddlyDeployTool
 		}
 
 	}
-
-
-
-
-
 
 } // namespace OddlyDeployTool

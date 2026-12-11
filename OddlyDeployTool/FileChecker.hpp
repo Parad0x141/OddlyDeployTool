@@ -36,8 +36,10 @@ namespace OddlyDeployTool
 		~FileChecker() = default;
 
 
-		// Never throws: a path that cannot be probed counts as missing
-		bool FileExist(const std::filesystem::path& filepath) const noexcept
+		// Never throws: a path that cannot be probed counts as missing.
+		// A directory counts too, this answers "is there something
+		// here" and not "is there a file here"
+		bool Exists(const std::filesystem::path& filepath) const noexcept
 		{
 			std::error_code err;
 			return std::filesystem::exists(filepath, err);
@@ -47,43 +49,31 @@ namespace OddlyDeployTool
 		// The folder is read first, the answer comes second: the read is
 		// the only part that can fail, a folder that reads fine and
 		// lacks files is a plain answer and not an error
-		std::expected<void, std::error_code> GetServerRuntimeFiles(
+		std::expected<void, std::error_code> GetReleaseFiles(
 			const std::filesystem::path& directory)
 		{
-			return ScanFolder(directory, m_serverRuntimeFound);
+			return ScanFolder(directory, m_releaseFilesFound);
 		}
 
 
-		// Expect 7 files: an empty list is a complete runtime
-		std::expected<void, MissingFiles> ValidateServerRuntimeFiles() const
+		// Expect 9 files: an empty list is a complete release
+		std::expected<void, MissingFiles> ValidateReleaseFiles() const
 		{
-			MissingFiles missingFiles{};
-
-			for (const std::wstring_view file : kServerRuntimeFiles)
-			{
-				if (!m_serverRuntimeFound.contains(std::wstring(file)))
-					missingFiles.emplace_back(file);
-			}
-
-			if (!missingFiles.empty())
-				return std::unexpected(std::move(missingFiles));
-
-			// Empty validation result is success
-			return {};
+			return ValidateAgainst(m_releaseFilesFound, kReleaseFiles);
 		}
 
 
 		// Expect 125 files
 		std::expected<void, MissingFiles> ValidateOddyseeFiles() const
 		{
-			return ValidateSet(kOddyseeFiles);
+			return ValidateAgainst(m_gameFilesFound, kOddyseeFiles);
 		}
 
 
 		// Expect 151 files, including sounds.dat
 		std::expected<void, MissingFiles> ValidateExoddusFiles() const
 		{
-			return ValidateSet(kExoddusFiles);
+			return ValidateAgainst(m_gameFilesFound, kExoddusFiles);
 		}
 
 
@@ -97,7 +87,7 @@ namespace OddlyDeployTool
 	private:
 
 
-		// The one scan, shared by the game files and by the runtime:
+		// The one scan, shared by the game files and by the release:
 		// the set is folded on the way in, so the comparison against
 		// the lists is case insensitive, like the loader does it, and
 		// a second scan replaces the first one, it never unions two
@@ -151,15 +141,19 @@ namespace OddlyDeployTool
 		}
 
 
+		// The one comparison, shared by the three lists: the names are
+		// checked against a set already folded on the way in, so the
+		// answer stays case insensitive like the loader does it
 		template <std::size_t FileCount>
-		std::expected<void, MissingFiles> ValidateSet(
-			const std::array<std::wstring_view, FileCount>& required) const
+		static std::expected<void, MissingFiles> ValidateAgainst(
+			const std::unordered_set<std::wstring>& found,
+			const std::array<std::wstring_view, FileCount>& required)
 		{
 			MissingFiles missingFiles{};
 
 			for (const auto& file : required)
 			{
-				if (!m_gameFilesFound.contains(std::wstring(file)))
+				if (!found.contains(std::wstring(file)))
 					missingFiles.emplace_back(file);
 			}
 
@@ -172,7 +166,7 @@ namespace OddlyDeployTool
 
 
 		std::unordered_set<std::wstring> m_gameFilesFound{};
-		std::unordered_set<std::wstring> m_serverRuntimeFound{};
+		std::unordered_set<std::wstring> m_releaseFilesFound{};
 
 	};
 

@@ -1,9 +1,10 @@
 // OddlyDeployTool.cpp : the entry point of the tool.
 //
 // Right now it only prints what the discovery finds on this machine,
-// which is the quickest way to see the whole chain run: registry, known
-// folders, VDF parsing, then FileChecker as the judge. The real
-// interface comes later and will replace this probe.
+// which is the quickest way to see the whole chain run: the known
+// folders of Windows, the default install paths of the two stores,
+// then FileChecker as the judge. The real interface comes later and
+// will replace this probe.
 
 #include <cstddef>
 #include <iostream>
