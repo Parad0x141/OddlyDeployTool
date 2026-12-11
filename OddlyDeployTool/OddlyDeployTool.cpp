@@ -3,8 +3,8 @@
 // Right now it only prints what the discovery finds on this machine,
 // which is the quickest way to see the whole chain run: the known
 // folders of Windows, the default install paths of the two stores,
-// then FileChecker as the judge. The real interface comes later and
-// will replace this probe.
+// then the scan and the validation as the judge. The real interface
+// comes later and will replace this probe.
 
 #include <cstddef>
 #include <iostream>
@@ -54,7 +54,7 @@ int main()
 		const char* label =
 			game.kind == OddlyDeployTool::GameKind::Oddysee ? "Oddysee  " : "Exoddus ";
 
-		std::cout << label << AsUtf8(game.folder.wstring()) << '\n';
+		std::cout << label << AsUtf8(game.origin.wstring()) << '\n';
 	}
 
 	return 0;

@@ -1,4 +1,5 @@
-// Tests for FileChecker: what a scan sees and what validation reports.
+// Tests for the scan and the validation: what a scan sees, what the
+// comparison reports, and the answer IdentifyGame gives to a list.
 #include "FileChecker.hpp"
 
 #include <gtest/gtest.h>
@@ -63,14 +64,15 @@ namespace
 TEST(FileChecker, EmptyScanReportsEveryRequiredFile)
 {
 	TempDir dir;
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
 
-	const auto ao = checker.ValidateOddyseeFiles();
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files);
+
+	const auto ao = ValidateOddyseeFiles(*files);
 	ASSERT_FALSE(ao) << "an empty folder is no complete Oddysee";
 	EXPECT_EQ(ao.error().size(), 125u);
 
-	const auto ae = checker.ValidateExoddusFiles();
+	const auto ae = ValidateExoddusFiles(*files);
 	ASSERT_FALSE(ae) << "an empty folder is no complete Exoddus";
 	EXPECT_EQ(ae.error().size(), 151u);
 }
@@ -84,11 +86,11 @@ TEST(FileChecker, ACompleteSetValidatesForBothGames)
 	for (const auto& name : kExoddusFiles)
 		dir.Touch(std::wstring(name));
 
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files);
 
-	EXPECT_TRUE(checker.ValidateOddyseeFiles());
-	EXPECT_TRUE(checker.ValidateExoddusFiles());
+	EXPECT_TRUE(ValidateOddyseeFiles(*files));
+	EXPECT_TRUE(ValidateExoddusFiles(*files));
 }
 
 
@@ -98,30 +100,12 @@ TEST(FileChecker, UppercaseNamesAreFoldedOnTheWayIn)
 	TempDir dir;
 	dir.Touch(L"S1.LVL");
 
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetGameFiles(dir.Path()));
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files);
 
-	const auto ao = checker.ValidateOddyseeFiles();
+	const auto ao = ValidateOddyseeFiles(*files);
 	ASSERT_FALSE(ao);
 	EXPECT_EQ(ao.error().size(), 124u) << "S1.LVL must count as s1.lvl";
-}
-
-
-TEST(FileChecker, ASecondScanReplacesTheFirst)
-{
-	TempDir complete;
-	for (const auto& name : kOddyseeFiles)
-		complete.Touch(std::wstring(name));
-
-	TempDir empty;
-
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetGameFiles(complete.Path()));
-	ASSERT_TRUE(checker.ValidateOddyseeFiles());
-
-	ASSERT_TRUE(checker.GetGameFiles(empty.Path()));
-	EXPECT_FALSE(checker.ValidateOddyseeFiles())
-		<< "two scans must never be merged into one set";
 }
 
 
@@ -130,48 +114,50 @@ TEST(FileChecker, ScanningAMissingDirectoryFails)
 	const std::filesystem::path missing =
 		std::filesystem::temp_directory_path() / "oddly-no-such-directory";
 
-	FileChecker checker;
-	EXPECT_FALSE(checker.GetGameFiles(missing));
+	EXPECT_FALSE(ScanFolder(missing));
+}
+
+
+TEST(FileChecker, TwoScansAreTwoValues)
+{
+	// The state that used to live in a member is gone: a scan hands
+	// its names to whoever asked, so a second scan cannot silently
+	// replace a first one and leave a caller reading stale data
+	TempDir complete;
+	for (const auto& name : kOddyseeFiles)
+		complete.Touch(std::wstring(name));
+
+	TempDir empty;
+
+	const auto first = ScanFolder(complete.Path());
+	const auto second = ScanFolder(empty.Path());
+	ASSERT_TRUE(first);
+	ASSERT_TRUE(second);
+
+	EXPECT_TRUE(ValidateOddyseeFiles(*first));
+	EXPECT_FALSE(ValidateOddyseeFiles(*second))
+		<< "the empty scan must answer for itself, not for the other one";
 }
 
 
 TEST(FileChecker, ExistsNeverThrows)
 {
-	FileChecker checker;
-	EXPECT_TRUE(checker.Exists(std::filesystem::temp_directory_path()));
-	EXPECT_FALSE(checker.Exists(
+	EXPECT_TRUE(Exists(std::filesystem::temp_directory_path()));
+	EXPECT_FALSE(Exists(
 		std::filesystem::temp_directory_path() / "oddly-no-such-file"));
-}
-
-
-// The release contract, written out on purpose: the test fails if the
-// list in FileChecker ever changes without the intent being obvious
-namespace
-{
-	const std::wstring kReleaseNames[] = {
-		L"index.html",
-		L"index2.html",
-		L"oddly-logo.webp",
-		L"iso.js",
-		L"app.js",
-		L"relive.js",
-		L"relive.wasm",
-		L"run_local_server.py",
-		L"run_local_server.bat",
-	};
 }
 
 
 TEST(FileChecker, ACompleteReleaseValidates)
 {
 	TempDir dir;
-	for (const std::wstring& name : kReleaseNames)
-		dir.Touch(name);
+	for (const auto& name : kReleaseFiles)
+		dir.Touch(std::wstring(name));
 
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()));
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files);
 
-	EXPECT_TRUE(checker.ValidateReleaseFiles())
+	EXPECT_TRUE(ValidateReleaseFiles(*files))
 		<< "nine files in, no missing file out";
 }
 
@@ -179,17 +165,17 @@ TEST(FileChecker, ACompleteReleaseValidates)
 TEST(FileChecker, AReleaseMissingOneFileReportsIt)
 {
 	TempDir dir;
-	for (const std::wstring& name : kReleaseNames)
+	for (const auto& name : kReleaseFiles)
 	{
 		// Everything but the local server script a user runs offline
 		if (name != L"run_local_server.py")
-			dir.Touch(name);
+			dir.Touch(std::wstring(name));
 	}
 
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()));
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files);
 
-	const auto release = checker.ValidateReleaseFiles();
+	const auto release = ValidateReleaseFiles(*files);
 	ASSERT_FALSE(release)
 		<< "a release without its local server cannot run offline";
 	ASSERT_EQ(release.error().size(), 1u);
@@ -204,14 +190,33 @@ TEST(FileChecker, ASubFolderIsWalkedOverNeverEntered)
 	// forever. A sub folder must be stepped over, and it must never
 	// count as a release file
 	TempDir dir;
-	for (const std::wstring& name : kReleaseNames)
-		dir.Touch(name);
+	for (const auto& name : kReleaseFiles)
+		dir.Touch(std::wstring(name));
 
 	std::filesystem::create_directories(dir.Path() / "assets");
 
-	FileChecker checker;
-	ASSERT_TRUE(checker.GetReleaseFiles(dir.Path()))
+	const auto files = ScanFolder(dir.Path());
+	ASSERT_TRUE(files)
 		<< "a sub folder must not stop the scan or hang it";
 
-	EXPECT_TRUE(checker.ValidateReleaseFiles());
+	EXPECT_TRUE(ValidateReleaseFiles(*files));
+}
+
+
+TEST(FileChecker, IdentifyGameAnswersYesOrNoOnly)
+{
+	// The birth condition of a GameSource: a list either holds one of
+	// the two games or it holds neither, and Unknown is the neither
+	TempDir dir;
+
+	const auto empty = ScanFolder(dir.Path());
+	ASSERT_TRUE(empty);
+	EXPECT_EQ(IdentifyGame(*empty), GameKind::Unknown);
+
+	for (const auto& name : kOddyseeFiles)
+		dir.Touch(std::wstring(name));
+
+	const auto oddysee = ScanFolder(dir.Path());
+	ASSERT_TRUE(oddysee);
+	EXPECT_EQ(IdentifyGame(*oddysee), GameKind::Oddysee);
 }

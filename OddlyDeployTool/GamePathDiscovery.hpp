@@ -31,33 +31,11 @@
 #include <unordered_set>
 #include <vector>
 
-#include "FileChecker.hpp" // The judge: a folder is a game only when it says so
+#include "FileChecker.hpp" // The scan, the validation and GameSource
 
 
 namespace OddlyDeployTool
 {
-
-	// Which of the two games a folder turned out to hold
-	enum class GameKind
-	{
-		Oddysee,
-		Exoddus,
-
-		// A folder that read back fine and holds neither game. The error
-		// channel of std::expected stays reserved for a folder that could
-		// not be scanned at all, which is a different kind of bad news
-		Unknown,
-	};
-
-
-	// A folder FileChecker confirmed. Nothing else ever reaches the rest
-	// of the tool, a folder that merely exists is not a discovery
-	struct DiscoveredGame
-	{
-		GameKind kind = GameKind::Unknown;
-		std::filesystem::path folder;
-	};
-
 
 	// A known folder of the system, whatever the language or the drive:
 	// a hard coded C:\Program Files (x86) dies on a German Windows and
@@ -215,43 +193,30 @@ namespace OddlyDeployTool
 	}
 
 
-	// The judge for one folder: a folder is a game only when
-	// FileChecker says so, and this is the single way a folder becomes a
-	// discovery anywhere in the tool, whether it came from the default
-	// roots or from the user's own hands
-	inline std::expected<GameKind, std::error_code> IdentifyGameFolder(
-		const std::filesystem::path& folder)
-	{
-		FileChecker checker;
-
-		if (auto scanned = checker.GetGameFiles(folder); !scanned)
-			return std::unexpected(scanned.error());
-
-		if (checker.ValidateOddyseeFiles())
-			return GameKind::Oddysee;
-
-		if (checker.ValidateExoddusFiles())
-			return GameKind::Exoddus;
-
-		return GameKind::Unknown;
-	}
-
-
-	// One candidate folder through the judge, appended to the list only
-	// when FileChecker confirms a game and only once per real folder
+	// The folder transport: one candidate in, a GameSource out only
+	// when the scan read it and the names answered for one of the two
+	// games. Both ways of not being a source end here, and what comes
+	// out is never scanned or judged again by anything below. The
+	// image transport runs the same three steps with ISOReader on the
+	// first line instead of ScanFolder
 	inline void ConfirmCandidate(const std::filesystem::path& folder,
-		std::vector<DiscoveredGame>& out,
+		std::vector<GameSource>& out,
 		std::unordered_set<std::wstring>& seen)
 	{
 		if (!seen.insert(DedupKey(folder)).second)
 			return; // the same folder reached from two sources
 
-		const auto kind = IdentifyGameFolder(folder);
+		auto files = ScanFolder(folder);
 
-		if (!kind || *kind == GameKind::Unknown)
-			return; // a candidate less, never an error
+		if (!files)
+			return; // unreadable, a candidate less and never an error
 
-		out.push_back({ *kind, folder });
+		const GameKind kind = IdentifyGame(*files);
+
+		if (kind == GameKind::Unknown)
+			return; // read fine, simply not a game
+
+		out.push_back({ kind, folder, std::move(*files) });
 	}
 
 
@@ -259,10 +224,10 @@ namespace OddlyDeployTool
 	// immediate sub folders, which is the shape a folder picked by the
 	// user usually has. This is what the folder picker calls when the
 	// default roots came up empty, and it is the only other way in
-	inline std::vector<DiscoveredGame> DiscoverGamesUnder(
+	inline std::vector<GameSource> DiscoverGamesUnder(
 		const std::filesystem::path& folder)
 	{
-		std::vector<DiscoveredGame> found;
+		std::vector<GameSource> found;
 		std::unordered_set<std::wstring> seen;
 
 		ConfirmCandidate(folder, found, seen);
@@ -275,11 +240,12 @@ namespace OddlyDeployTool
 
 
 	// Every game sitting in a default location. Nothing is ever
-	// reported that FileChecker has not confirmed, and nothing outside
-	// these paths is even looked at
-	inline std::vector<DiscoveredGame> DiscoverGames()
+	// reported that the validation has not confirmed, and nothing
+	// outside these paths is even looked at. Every element carries its
+	// own file list, so no caller has to read a folder twice
+	inline std::vector<GameSource> DiscoverGames()
 	{
-		std::vector<DiscoveredGame> found;
+		std::vector<GameSource> found;
 		std::unordered_set<std::wstring> seen;
 
 		for (const std::filesystem::path& root : DefaultGogRoots())

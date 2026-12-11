@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cwctype>
 #include <expected>
@@ -8,166 +7,197 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_set>
 #include <vector>
 
-#include "RequiredFiles.hpp" // Game and runtime file definition. Everything needed for a full playthrough.
+#include "RequiredFiles.hpp" // The three lists: Oddysee, Exoddus, release
 
 
 // Windows app, so everything in this codebase will be wstring or wstring_view
 namespace OddlyDeployTool
 {
 
+	// What a validation reports as missing: the names of the required
+	// files that were not in the scan. An empty vector is a pass
 	using MissingFiles = std::vector<std::wstring_view>;
 
-	class FileChecker
+
+	// Every regular file a scan saw, lowercased. A value and not a
+	// state: produced once, carried by whoever asked for it, and
+	// dropped when nobody needs it any more. It owns its strings and
+	// points at nothing, which is why it travels in a struct instead
+	// of living in a member somewhere
+	using FoundFiles = std::vector<std::wstring>;
+
+
+	// Which of the two games a source turned out to hold
+	enum class GameKind
 	{
-	public:
+		Oddysee,
+		Exoddus,
+
+		// A folder that read back fine and holds neither game. The
+		// error channel of std::expected stays reserved for a folder
+		// that could not be scanned at all, which is a different kind
+		// of bad news
+		Unknown,
+	};
 
 
-		FileChecker() = default;
+	// A folder or an image that the scan and the validation both
+	// passed: one of the two games, with the names it holds. Three
+	// origins feed it, the discovery, a folder the user picked and an
+	// image the user picked, and all three run the same test.
+	//
+	// THE RULE: never returned half made. Whoever receives one copies
+	// from it without asking again whether it is complete, so nothing
+	// downstream ever rescans or revalidates
+	struct GameSource
+	{
+		GameKind kind = GameKind::Unknown;
+		std::filesystem::path origin; // the folder, or the image file
+		FoundFiles files;
+	};
 
-		// No copy
-		FileChecker(const FileChecker&) = delete;
-		FileChecker& operator=(const FileChecker&) = delete;
+
+	// Never throws: a path that cannot be probed counts as missing.
+	// A directory counts too, this answers "is there something here"
+	// and not "is there a file here"
+	inline bool Exists(const std::filesystem::path& filepath) noexcept
+	{
+		std::error_code err;
+		return std::filesystem::exists(filepath, err);
+	}
 
 
-		// Nothing to destroy for now
-		~FileChecker() = default;
+	// The required lists are lowercase, disk and image file names are
+	// not guaranteed to be: a CD image reads back uppercase. Folding
+	// on the way in is what makes the comparison case insensitive
+	inline void ToLowerInPlace(std::wstring& text)
+	{
+		for (wchar_t& character : text)
+			character = static_cast<wchar_t>(std::towlower(character));
+	}
 
 
-		// Never throws: a path that cannot be probed counts as missing.
-		// A directory counts too, this answers "is there something
-		// here" and not "is there a file here"
-		bool Exists(const std::filesystem::path& filepath) const noexcept
+	// The scan, and the only step of the chain that fails with an
+	// error. A value out and never a member in: no ordering trap, no
+	// "second scan replaces the first" rule to remember, two scans
+	// are two values. Only regular files count, a sub folder is
+	// walked over without being entered
+	inline std::expected<FoundFiles, std::error_code> ScanFolder(
+		const std::filesystem::path& directory)
+	{
+		FoundFiles found;
+
+		std::error_code err;
+		std::filesystem::directory_iterator it(directory, err);
+
+		if (err)
+			return std::unexpected(err);
+
+		const std::filesystem::directory_iterator end{};
+
+		while (it != end)
 		{
-			std::error_code err;
-			return std::filesystem::exists(filepath, err);
-		}
-
-
-		// The folder is read first, the answer comes second: the read is
-		// the only part that can fail, a folder that reads fine and
-		// lacks files is a plain answer and not an error
-		std::expected<void, std::error_code> GetReleaseFiles(
-			const std::filesystem::path& directory)
-		{
-			return ScanFolder(directory, m_releaseFilesFound);
-		}
-
-
-		// Expect 9 files: an empty list is a complete release
-		std::expected<void, MissingFiles> ValidateReleaseFiles() const
-		{
-			return ValidateAgainst(m_releaseFilesFound, kReleaseFiles);
-		}
-
-
-		// Expect 125 files
-		std::expected<void, MissingFiles> ValidateOddyseeFiles() const
-		{
-			return ValidateAgainst(m_gameFilesFound, kOddyseeFiles);
-		}
-
-
-		// Expect 151 files, including sounds.dat
-		std::expected<void, MissingFiles> ValidateExoddusFiles() const
-		{
-			return ValidateAgainst(m_gameFilesFound, kExoddusFiles);
-		}
-
-
-		std::expected<void, std::error_code> GetGameFiles(
-			const std::filesystem::path& directory)
-		{
-			return ScanFolder(directory, m_gameFilesFound);
-		}
-
-
-	private:
-
-
-		// The one scan, shared by the game files and by the release:
-		// the set is folded on the way in, so the comparison against
-		// the lists is case insensitive, like the loader does it, and
-		// a second scan replaces the first one, it never unions two
-		// folders. Only regular files count, a sub folder is walked
-		// over without being entered
-		static std::expected<void, std::error_code> ScanFolder(
-			const std::filesystem::path& directory,
-			std::unordered_set<std::wstring>& found)
-		{
-			found.clear();
-
-			std::error_code err;
-			std::filesystem::directory_iterator it(directory, err);
+			const bool isRegularFile = it->is_regular_file(err);
 
 			if (err)
 				return std::unexpected(err);
 
-			const std::filesystem::directory_iterator end{};
-
-			while (it != end)
+			if (isRegularFile)
 			{
-				const bool isRegularFile = it->is_regular_file(err);
-
-				if (err)
-					return std::unexpected(err);
-
-				if (isRegularFile)
-				{
-					std::wstring filename = it->path().filename().wstring();
-					ToLowerInPlace(filename);
-					found.insert(std::move(filename));
-				}
-
-				it.increment(err);
-
-				if (err)
-					return std::unexpected(err);
+				std::wstring filename = it->path().filename().wstring();
+				ToLowerInPlace(filename);
+				found.push_back(std::move(filename));
 			}
 
-			return {};
+			it.increment(err);
+
+			if (err)
+				return std::unexpected(err);
 		}
 
+		return found;
+	}
 
-		// The required lists are lowercase, disk and image file names are
-		// not guaranteed to be: a CD image reads back uppercase. Folding
-		// on the way in is what makes the comparison case insensitive
-		static void ToLowerInPlace(std::wstring& text)
+
+	// One required name against what the scan saw. Both sides are
+	// already lowercase, so a plain walk answers and no string is
+	// built on the way
+	inline bool Contains(const FoundFiles& found, std::wstring_view name)
+	{
+		for (const std::wstring& candidate : found)
 		{
-			for (wchar_t& character : text)
-				character = static_cast<wchar_t>(std::towlower(character));
+			if (std::wstring_view(candidate) == name)
+				return true;
 		}
 
+		return false;
+	}
 
-		// The one comparison, shared by the three lists: the names are
-		// checked against a set already folded on the way in, so the
-		// answer stays case insensitive like the loader does it
-		template <std::size_t FileCount>
-		static std::expected<void, MissingFiles> ValidateAgainst(
-			const std::unordered_set<std::wstring>& found,
-			const std::array<std::wstring_view, FileCount>& required)
+
+	// The one comparison, shared by the three lists. A folder that
+	// reads fine and lacks files is a plain answer and not an error:
+	// the missing names come back in the error channel of expected,
+	// which is an answer rather than a failure
+	template <std::size_t FileCount>
+	std::expected<void, MissingFiles> ValidateAgainst(
+		const FoundFiles& found,
+		const std::array<std::wstring_view, FileCount>& required)
+	{
+		MissingFiles missingFiles{};
+
+		for (const std::wstring_view file : required)
 		{
-			MissingFiles missingFiles{};
-
-			for (const auto& file : required)
-			{
-				if (!found.contains(std::wstring(file)))
-					missingFiles.emplace_back(file);
-			}
-
-			if (!missingFiles.empty())
-				return std::unexpected(std::move(missingFiles));
-
-			// Empty validation result is success
-			return {};
+			if (!Contains(found, file))
+				missingFiles.emplace_back(file);
 		}
 
+		if (!missingFiles.empty())
+			return std::unexpected(std::move(missingFiles));
 
-		std::unordered_set<std::wstring> m_gameFilesFound{};
-		std::unordered_set<std::wstring> m_releaseFilesFound{};
+		// Empty validation result is success
+		return {};
+	}
 
-	};
+
+	// Expect 125 files
+	inline std::expected<void, MissingFiles> ValidateOddyseeFiles(
+		const FoundFiles& files)
+	{
+		return ValidateAgainst(files, kOddyseeFiles);
+	}
+
+
+	// Expect 151 files, including sounds.dat
+	inline std::expected<void, MissingFiles> ValidateExoddusFiles(
+		const FoundFiles& files)
+	{
+		return ValidateAgainst(files, kExoddusFiles);
+	}
+
+
+	// Expect 9 files: an empty list is a complete release
+	inline std::expected<void, MissingFiles> ValidateReleaseFiles(
+		const FoundFiles& files)
+	{
+		return ValidateAgainst(files, kReleaseFiles);
+	}
+
+
+	// The yes or no, one answer for the whole file list: it holds one
+	// of the two games or it holds neither. Unknown is the no, there
+	// is no third state and no wrapper around the question, which is
+	// what makes it the condition a GameSource is born under
+	inline GameKind IdentifyGame(const FoundFiles& files)
+	{
+		if (ValidateOddyseeFiles(files))
+			return GameKind::Oddysee;
+
+		if (ValidateExoddusFiles(files))
+			return GameKind::Exoddus;
+
+		return GameKind::Unknown;
+	}
 
 } // namespace OddlyDeployTool
