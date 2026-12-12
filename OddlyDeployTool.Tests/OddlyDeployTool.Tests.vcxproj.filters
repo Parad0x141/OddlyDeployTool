@@ -11,6 +11,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="DeployTests.cpp">
+      <Filter>Fichiers sources</Filter>
+    </ClCompile>
     <ClCompile Include="FileCheckerTests.cpp">
       <Filter>Fichiers sources</Filter>
     </ClCompile>

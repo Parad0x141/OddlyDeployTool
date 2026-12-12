@@ -169,6 +169,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="DeployTests.cpp" />
     <ClCompile Include="FileCheckerTests.cpp" />
     <ClCompile Include="GameDiscoveryTests.cpp" />
     <ClCompile Include="ISOReaderTests.cpp" />

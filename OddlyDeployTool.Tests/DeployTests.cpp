@@ -1,0 +1,460 @@
+// Tests for Deploy: what it writes, what it refuses, and the rule
+// that a source is only ever copied and never judged again.
+#include "Deploy.hpp"
+#include "GamePathDiscovery.hpp" // ConfirmCandidate, to birth the fixtures
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace
+{
+	using namespace OddlyDeployTool;
+
+	// A throwaway folder, removed when the test ends
+	class TempDir
+	{
+	public:
+
+
+		TempDir()
+		{
+			static int counter = 0;
+			m_path = std::filesystem::temp_directory_path() /
+				("oddly-deploy-" + std::to_string(counter++));
+			std::filesystem::create_directories(m_path);
+		}
+
+
+		~TempDir()
+		{
+			std::error_code err;
+			std::filesystem::remove_all(m_path, err);
+		}
+
+
+		TempDir(const TempDir&) = delete;
+		TempDir& operator=(const TempDir&) = delete;
+
+
+		const std::filesystem::path& Path() const
+		{
+			return m_path;
+		}
+
+
+		// An empty file with that name
+		void Touch(const std::wstring& name) const
+		{
+			std::ofstream file(m_path / name, std::ios::binary);
+			file.put('\0');
+		}
+
+
+	private:
+
+
+		std::filesystem::path m_path;
+
+	};
+
+
+	// What every source file holds, so a test can tell a fresh copy
+	// from the STALE marker it leaves behind in the destination
+	inline constexpr const char* kFresh = "fresh";
+
+
+	// One file per name of a list, which is the cheapest way to fake
+	// a complete folder without shipping a single real game file
+	template <std::size_t Count>
+	void Fill(const std::filesystem::path& folder,
+		const std::array<std::wstring_view, Count>& names)
+	{
+		for (const std::wstring_view name : names)
+		{
+			std::ofstream file(folder / std::wstring(name), std::ios::binary);
+			file << kFresh;
+		}
+	}
+
+
+	// One game filled and born: the folder gets the complete list,
+	// then ConfirmCandidate runs the same three lines production
+	// runs. A fixture that stops being complete yields nothing here,
+	// and the deployment under test fails further down rather than
+	// quietly writing fewer files
+	void AddGame(const std::filesystem::path& folder, GameKind kind,
+		std::vector<GameSource>& out)
+	{
+		if (kind == GameKind::Oddysee)
+			Fill(folder, kOddyseeFiles);
+		else
+			Fill(folder, kExoddusFiles);
+
+		const std::size_t before = out.size();
+		std::unordered_set<std::wstring> seen;
+		ConfirmCandidate(folder, out, seen);
+
+		EXPECT_EQ(out.size(), before + 1)
+			<< "the fixture must hold a complete game";
+	}
+
+
+	// The names sitting directly in a folder, sorted, so a test can
+	// check that nothing extra was written
+	std::vector<std::wstring> Entries(const std::filesystem::path& folder)
+	{
+		std::vector<std::wstring> names;
+
+		for (const auto& entry : std::filesystem::directory_iterator(folder))
+			names.push_back(entry.path().filename().wstring());
+
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+
+	// The exact bytes of a file, for telling a fresh copy from a
+	// stale file left behind by an earlier deployment
+	std::string ReadAll(const std::filesystem::path& file)
+	{
+		std::ifstream in(file, std::ios::binary);
+		return std::string(std::istreambuf_iterator<char>(in),
+			std::istreambuf_iterator<char>());
+	}
+
+
+	// What each deployment writes, counted: the nine release files
+	// plus whichever game lists were handed over
+	constexpr std::size_t kOddyseeDeployed =
+		kReleaseFiles.size() + kOddyseeFiles.size();
+	constexpr std::size_t kExoddusDeployed =
+		kReleaseFiles.size() + kExoddusFiles.size();
+	constexpr std::size_t kBothDeployed =
+		kOddyseeDeployed + kExoddusFiles.size();
+}
+
+
+TEST(Deploy, ProbeDestinationReadsTheFourStates)
+{
+	const std::filesystem::path missing =
+		std::filesystem::temp_directory_path() / "oddly-deploy-probe-missing";
+
+	auto probe = ProbeDestination(missing);
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(*probe, DestinationState::Missing);
+
+	TempDir empty;
+	probe = ProbeDestination(empty.Path());
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(*probe, DestinationState::Empty);
+
+	TempDir occupied;
+	occupied.Touch(L"something.txt");
+	probe = ProbeDestination(occupied.Path());
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(*probe, DestinationState::Occupied);
+
+	// A file where a folder should be: never a place to drop a release
+	TempDir parent;
+	const std::filesystem::path file = parent.Path() / L"not-a-folder";
+	{
+		std::ofstream out(file, std::ios::binary);
+		out.put('\0');
+	}
+
+	probe = ProbeDestination(file);
+	ASSERT_TRUE(probe);
+	EXPECT_EQ(*probe, DestinationState::NotADirectory);
+}
+
+
+TEST(Deploy, ADeployToAMissingFolderCreatesIt)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	// One level under a folder that exists, so the cleanup still
+	// finds it after the test
+	TempDir scratch;
+	const std::filesystem::path destination = scratch.Path() / L"new-folder";
+
+	const auto report =
+		Deploy(RuntimeSource{ release.Path() }, games, destination, DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report) << "a destination that does not exist yet is created";
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
+	EXPECT_TRUE(Exists(destination));
+}
+
+
+TEST(Deploy, ADeployToAnOccupiedFolderIsRefused)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+	destination.Touch(L"precious.txt");
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::DestinationTaken);
+	EXPECT_FALSE(Exists(destination.Path() / L"index.html"))
+		<< "a refused deployment writes nothing at all";
+	EXPECT_EQ(Entries(destination.Path()).size(), 1u);
+}
+
+
+TEST(Deploy, ADeployToAnOccupiedFolderOverwrites)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+	{
+		// An earlier deployment, or a file the user edited by hand
+		std::ofstream stale(destination.Path() / L"index.html", std::ios::binary);
+		stale << "STALE";
+	}
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Overwrite);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(ReadAll(destination.Path() / L"index.html"), kFresh)
+		<< "Overwrite must replace what was already there";
+}
+
+
+TEST(Deploy, ADeployToAFileIsRefused)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir parent;
+	const std::filesystem::path file = parent.Path() / L"not-a-folder";
+	{
+		std::ofstream out(file, std::ios::binary);
+		out.put('\0');
+	}
+
+	const auto report =
+		Deploy(RuntimeSource{ release.Path() }, games, file, DeployPolicy::Overwrite);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::BadDestination);
+}
+
+
+TEST(Deploy, ADeployFromAMissingReleaseFails)
+{
+	TempDir scratch;
+	const std::filesystem::path release = scratch.Path() / L"no-such-release";
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::CopyFailed);
+}
+
+
+TEST(Deploy, ADeployWithoutAnyGameSourceFails)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir scratch;
+	const std::filesystem::path destination = scratch.Path() / L"never-created";
+
+	// The user picked nothing that validates, or nothing at all: the
+	// tool fails, and it fails before it writes a single byte
+	const std::vector<GameSource> games;
+
+	const auto report =
+		Deploy(RuntimeSource{ release.Path() }, games, destination, DeployPolicy::Refuse);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::NoGameFiles);
+	EXPECT_FALSE(Exists(destination))
+		<< "the check runs before anything touches the disk";
+}
+
+
+TEST(Deploy, ADeployWritesOnlyTheChosenGame)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir oddysee;
+	std::vector<GameSource> games;
+	AddGame(oddysee.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles-ae"))
+		<< "the other game was not chosen, its folder must not exist";
+}
+
+
+TEST(Deploy, ADeployWritesTheOtherGameWhenChosen)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir exoddus;
+	std::vector<GameSource> games;
+	AddGame(exoddus.Path(), GameKind::Exoddus, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(report->filesCopied, kExoddusDeployed);
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles-ae"));
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles"))
+		<< "the other game was not chosen, its folder must not exist";
+}
+
+
+TEST(Deploy, ADeployWritesBothGamesWhenGivenBoth)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir oddysee;
+	TempDir exoddus;
+	std::vector<GameSource> games;
+	AddGame(oddysee.Path(), GameKind::Oddysee, games);
+	AddGame(exoddus.Path(), GameKind::Exoddus, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(report->filesCopied, kBothDeployed)
+		<< "nine plus Oddysee plus Exoddus, the count is what tells "
+		   "both apart from one";
+
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles-ae"));
+
+	// Each folder holds its own game and nothing of the other
+	EXPECT_EQ(Entries(destination.Path() / L"gamefiles").size(),
+		kOddyseeFiles.size());
+	EXPECT_EQ(Entries(destination.Path() / L"gamefiles-ae").size(),
+		kExoddusFiles.size());
+}
+
+
+TEST(Deploy, ADeployCopiesTheRequiredListNotTheScan)
+{
+	// A store install holds more than the game: the scan sees the
+	// extra file, the deployment must not ship it
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	game.Touch(L"AbeWin.exe");
+
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed)
+		<< "the extra file is not part of the game and does not travel";
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"AbeWin.exe"));
+}
+
+
+TEST(Deploy, ADeployKeepsFilesItDidNotWrite)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+	destination.Touch(L"my-readme.txt");
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Overwrite);
+
+	ASSERT_TRUE(report);
+	EXPECT_TRUE(Exists(destination.Path() / L"my-readme.txt"))
+		<< "Overwrite means the names this deployment writes, and only those";
+}
+
+
+TEST(Deploy, ADeployWritesNothingElse)
+{
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
+		DeployPolicy::Refuse);
+	ASSERT_TRUE(report);
+
+	// The nine release files and the one game folder, nothing more.
+	// The manifests come in the next morceau, so their absence here
+	// is part of what this test pins down
+	std::vector<std::wstring> expected;
+	for (const auto& name : kReleaseFiles)
+		expected.push_back(std::wstring(name));
+	expected.push_back(L"gamefiles");
+	std::sort(expected.begin(), expected.end());
+
+	EXPECT_EQ(Entries(destination.Path()), expected);
+}
