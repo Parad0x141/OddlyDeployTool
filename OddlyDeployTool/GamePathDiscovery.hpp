@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "FileChecker.hpp" // The scan, the validation and GameSource
+#include "ISOReader.hpp"    // ISOReader, the image half of the two transports
 
 
 namespace OddlyDeployTool
@@ -217,6 +218,50 @@ namespace OddlyDeployTool
 			return; // read fine, simply not a game
 
 		out.push_back({ kind, folder, std::move(*files) });
+	}
+
+
+	// The image transport: the same three steps as ConfirmCandidate,
+	// with ISOReader where ScanFolder stands. Names leave the image
+	// exactly as it stores them, uppercase and possibly suffixed, so
+	// they are folded on the way in before IdentifyGame sees them,
+	// which is the one difference between the two transports. An
+	// image that will not open, or that holds neither game, ends
+	// here: a candidate less, never an error, and never a source
+	// made halfway
+	inline void ConfirmImage(const std::filesystem::path& image,
+		std::vector<GameSource>& out,
+		std::unordered_set<std::wstring>& seen)
+	{
+		if (!seen.insert(DedupKey(image)).second)
+			return; // the same image reached from two sources
+
+		ISOReader reader(image);
+
+		if (!reader.IsOpen())
+			return; // not an image anyone can read
+
+		auto entries = reader.ListFiles();
+
+		if (!entries)
+			return; // opened, but its directory would not walk
+
+		FoundFiles files;
+		files.reserve(entries->size());
+
+		for (const IsoEntry& entry : *entries)
+		{
+			std::wstring name = entry.name;
+			ToLowerInPlace(name);
+			files.push_back(std::move(name));
+		}
+
+		const GameKind kind = IdentifyGame(files);
+
+		if (kind == GameKind::Unknown)
+			return; // read fine, simply not a game
+
+		out.push_back({ kind, image, std::move(files) });
 	}
 
 

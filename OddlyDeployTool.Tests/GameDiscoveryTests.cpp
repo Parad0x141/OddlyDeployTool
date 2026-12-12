@@ -285,3 +285,74 @@ TEST(GameDiscovery, DiscoverGamesUnderFindsAGameInASubFolder)
 	// never has to read the folder a second time
 	EXPECT_EQ(found[0].files.size(), kExoddusFiles.size());
 }
+
+
+TEST(GameDiscovery, ConfirmImageIgnoresSomethingThatIsNotAnImage)
+{
+	// The extension is right and the content is not: the reader opens
+	// the file and finds no root record, so nothing is born
+	Scratch scratch("fake-iso");
+	const std::filesystem::path fake = scratch.Path() / "fake.iso";
+	{
+		std::ofstream out(fake, std::ios::binary);
+		out << "this is not a CD image";
+	}
+
+	std::vector<GameSource> found;
+	std::unordered_set<std::wstring> seen;
+
+	ConfirmImage(fake, found, seen);
+
+	EXPECT_TRUE(found.empty());
+}
+
+
+TEST(GameDiscovery, ConfirmImageIgnoresAnImageThatIsNotAGame)
+{
+	// The fixture reads back fine and holds six files. It answers for
+	// neither game, which is the second and last way of not being a
+	// source: an image is no more exempt than a folder
+	const std::filesystem::path image =
+		std::filesystem::path(ODDLY_FIXTURE_DIR) / "joliet.iso";
+
+	std::vector<GameSource> found;
+	std::unordered_set<std::wstring> seen;
+
+	ConfirmImage(image, found, seen);
+
+	EXPECT_TRUE(found.empty());
+}
+
+
+TEST(GameDiscovery, ConfirmImageOnARealOddyseeImageMakesASource)
+{
+	// Opt in: point ODDLY_TEST_ISO at a real image. The repository
+	// ships no game content, so a machine without one skips this
+	// Wide, like every path in this codebase: an empty result means no
+	// image was pointed at, and this test then has nothing to say
+	wchar_t iso[4096];
+	const DWORD length = GetEnvironmentVariableW(L"ODDLY_TEST_ISO", iso, 4096);
+
+	if (length == 0 || length >= 4096)
+		GTEST_SKIP() << "ODDLY_TEST_ISO is not set to an image";
+
+	std::vector<GameSource> found;
+	std::unordered_set<std::wstring> seen;
+
+	ConfirmImage(iso, found, seen);
+	ConfirmImage(iso, found, seen);
+
+	ASSERT_EQ(found.size(), 1u) << "one image, one game, confirmed once";
+	EXPECT_EQ(found[0].kind, GameKind::Oddysee);
+	EXPECT_EQ(found[0].origin, std::filesystem::path(iso));
+
+	// Every required name came out of the image after folding, which
+	// is what makes it a source rather than just a readable image
+	EXPECT_TRUE(ValidateOddyseeFiles(found[0].files));
+
+	// files is the raw record of what the image holds, installer and
+	// launcher included. The list that gets copied is kOddyseeFiles,
+	// and that is a different, shorter thing
+	EXPECT_TRUE(Contains(found[0].files, L"abewin.exe"));
+	EXPECT_GT(found[0].files.size(), kOddyseeFiles.size());
+}

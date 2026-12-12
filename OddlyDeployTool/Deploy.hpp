@@ -1,14 +1,17 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <fstream>
 #include <span>
 #include <system_error>
 #include <vector>
 
 #include "FileChecker.hpp"  // GameSource and RuntimeSource, the validated inputs
+#include "ISOReader.hpp"    // ISOReader, for a source that came in as an image
 #include "RequiredFiles.hpp" // The three lists: release, Oddysee, Exoddus
 
 
@@ -86,6 +89,75 @@ namespace OddlyDeployTool
 		}
 
 	}
+
+	// Which transport a source came in by, decided by extension the
+	// same way the file picker filters. A folder source has a
+	// directory for an origin, an image source a file ending in .iso,
+	// and neither can be mistaken for the other on disk
+	inline bool IsImage(const std::filesystem::path& origin)
+	{
+		std::wstring extension = origin.extension().wstring();
+		ToLowerInPlace(extension);
+
+		return extension == L".iso";
+	}
+
+
+	// One chosen game written out of an image: the image is opened
+	// once, its names folded once, then every required entry is read
+	// back and written. Only names from the required list are looked
+	// up, so whatever else the image carries, AbeWin.exe and Auto.exe
+	// among them, stays on the disc. Returns how many files were
+	// written, or the first thing that went wrong
+	inline std::expected<std::size_t, DeployError> CopyFromImage(
+		const GameSource& game,
+		const std::span<const std::wstring_view>& list,
+		const std::filesystem::path& target)
+	{
+		ISOReader reader(game.origin);
+
+		if (!reader.IsOpen())
+			return std::unexpected(DeployError::CopyFailed);
+
+		auto entries = reader.ListFiles();
+
+		if (!entries)
+			return std::unexpected(DeployError::CopyFailed);
+
+		// The required list is lowercase, so the image names are
+		// folded once here rather than once per lookup
+		for (IsoEntry& entry : *entries)
+			ToLowerInPlace(entry.name);
+
+		std::size_t written = 0;
+
+		for (const std::wstring_view name : list)
+		{
+			const auto it = std::find_if(entries->begin(), entries->end(),
+				[&name](const IsoEntry& entry) { return name == entry.name; });
+
+			if (it == entries->end())
+				return std::unexpected(DeployError::CopyFailed);
+
+			const auto bytes = reader.ReadFile(*it);
+
+			if (!bytes)
+				return std::unexpected(DeployError::CopyFailed);
+
+			std::ofstream out(target / name, std::ios::binary);
+			out.write(reinterpret_cast<const char*>(bytes->data()),
+				static_cast<std::streamsize>(bytes->size()));
+			out.close();
+
+			if (!out)
+				return std::unexpected(DeployError::CopyFailed);
+
+			++written;
+		}
+
+		return written;
+	}
+
 
 	// Everything reaching this point has already been validated: the
 	// runtime holds its nine files and every game in the list holds
@@ -174,6 +246,19 @@ namespace OddlyDeployTool
 
 			if (err)
 				return std::unexpected(DeployError::BadDestination);
+
+			// Two transports, one result: the required names ending up
+			// in target. Which one runs is decided by the origin alone
+			if (IsImage(game.origin))
+			{
+				const auto written = CopyFromImage(game, list, target);
+
+				if (!written)
+					return std::unexpected(written.error());
+
+				report.filesCopied += *written;
+				continue;
+			}
 
 			for (const std::wstring_view name : list)
 			{

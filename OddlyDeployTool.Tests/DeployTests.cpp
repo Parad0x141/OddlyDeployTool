@@ -458,3 +458,89 @@ TEST(Deploy, ADeployWritesNothingElse)
 
 	EXPECT_EQ(Entries(destination.Path()), expected);
 }
+
+
+TEST(Deploy, IsImageReadsTheExtensionOnly)
+{
+	// The routing between the two transports is an extension and
+	// nothing else: the same file with a suffix attached is not an
+	// image, and a folder with a dot in its name is still a folder
+	EXPECT_TRUE(IsImage(L"C:\\images\\odd.iso"));
+	EXPECT_TRUE(IsImage(L"C:\\images\\ODD.ISO"));
+	EXPECT_FALSE(IsImage(L"C:\\images\\odd.iso.bak"));
+	EXPECT_FALSE(IsImage(L"C:\\images\\odd"));
+	EXPECT_FALSE(IsImage(L"C:\\GOG Games\\Abe's Oddysee"));
+}
+
+
+TEST(Deploy, ADeployFromAMissingImageFails)
+{
+	// The source is valid by type and the image behind it is gone.
+	// The runtime has already been written at that point, but not a
+	// single game file goes out
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir scratch;
+	const std::filesystem::path missing = scratch.Path() / L"gone.iso";
+
+	std::vector<GameSource> games;
+	games.push_back({ GameKind::Oddysee, missing, FoundFiles{} });
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::CopyFailed);
+
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
+	EXPECT_TRUE(Entries(destination.Path() / L"gamefiles").empty())
+		<< "an image that will not open writes no game file at all";
+}
+
+
+TEST(Deploy, ADeployWritesAnImageIntoTheGameFolder)
+{
+	// Opt in: point ODDLY_TEST_ISO at a real image. The repository
+	// holds no game content, so a machine without one skips this and
+	// every other test still reports what it can
+	// Wide, like every path in this codebase: an empty result means no
+	// image was pointed at, and this test then has nothing to say
+	wchar_t iso[4096];
+	const DWORD length = GetEnvironmentVariableW(L"ODDLY_TEST_ISO", iso, 4096);
+
+	if (length == 0 || length >= 4096)
+		GTEST_SKIP() << "ODDLY_TEST_ISO is not set to an image";
+
+	std::vector<GameSource> games;
+	std::unordered_set<std::wstring> seen;
+	ConfirmImage(iso, games, seen);
+	ASSERT_EQ(games.size(), 1u) << "a real image must birth a source";
+
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+
+	// The same count as the folder transport: nine plus one hundred
+	// and twenty five, which is what proves both write the same thing
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
+
+	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles-ae"));
+
+	EXPECT_EQ(Entries(destination.Path() / L"gamefiles").size(),
+		kOddyseeFiles.size());
+
+	// The image carries its own installer and launcher. They are in
+	// the source, they are not in the required list, and they stay
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"AbeWin.exe"));
+	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"Auto.exe"));
+}

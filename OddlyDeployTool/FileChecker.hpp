@@ -44,9 +44,6 @@ namespace OddlyDeployTool
 
 
 
-	//TODO : Didn't even think about making a source for the ISO
-	//       Fix it, this will need his own struct carrying files offsets.
-	// 
 	// A folder or an image that the scan and the validation both
 	// passed: one of the two games, with the names it holds. Three
 	// origins feed it, the discovery, a folder the user picked and an
