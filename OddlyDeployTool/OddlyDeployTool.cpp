@@ -267,7 +267,7 @@ namespace
 		switch (error)
 		{
 		case DeployError::NoGameFiles:      return L"No game was chosen.";
-		case DeployError::DestinationTaken: return L"The destination already contains files.";
+		case DeployError::DestinationTaken: return L"The www folder already contains files.";
 		case DeployError::BadDestination:   return L"The destination could not be used.";
 		case DeployError::CopyFailed:       return L"A file could not be copied.";
 		}
@@ -300,7 +300,7 @@ namespace
 		}
 
 		state.status = L"Deployed " + std::to_wstring(report->filesCopied) +
-			L" files to " + state.destination.wstring();
+			L" files to " + (state.destination / kUploadFolder).wstring();
 		state.statusIsError = false;
 	}
 
@@ -377,8 +377,10 @@ namespace
 	}
 
 
-	// The third zone: where the deployment is written, starting at
-	// the folder the executable was started from
+	// The third zone: the folder the user hands over. Everything the
+	// deployment writes goes into a www folder the tool makes inside
+	// it, so what they chose can hold anything else of theirs and is
+	// never judged and never written to
 	void DrawDestination(WindowState& state, HWND owner)
 	{
 		ImGui::SeparatorText("DESTINATION");
@@ -395,9 +397,14 @@ namespace
 		ImGui::SameLine();
 
 		if (state.destination.empty())
+		{
 			ImGui::TextColored(Palette::Muted, "no folder chosen yet");
-		else
-			ImGui::TextUnformatted(ToUtf8(state.destination.wstring()).c_str());
+			return;
+		}
+
+		ImGui::TextUnformatted(ToUtf8(state.destination.wstring()).c_str());
+		ImGui::TextColored(Palette::Muted, "the tool writes into %s",
+			ToUtf8((state.destination / kUploadFolder).wstring()).c_str());
 	}
 
 
@@ -432,17 +439,17 @@ namespace
 	{
 		if (state.confirmOverwrite)
 		{
-			ImGui::OpenPopup("The destination is not empty");
+			ImGui::OpenPopup("The www folder is not empty");
 			state.confirmOverwrite = false;
 		}
 
 		ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
 
-		if (ImGui::BeginPopupModal("The destination is not empty", nullptr,
+		if (ImGui::BeginPopupModal("The www folder is not empty", nullptr,
 			ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			ImGui::TextUnformatted(
-				"The destination already contains files.\n"
+				"The www folder already contains files.\n"
 				"Deploying overwrites what is there.");
 
 			ImGui::Separator();

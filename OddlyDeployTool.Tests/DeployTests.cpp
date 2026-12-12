@@ -83,6 +83,18 @@ namespace
 	}
 
 
+	// A file already sitting in the www folder of a destination,
+	// which is the only place a deployment ever judges or writes.
+	// The folder is made first, since the tool would have made it
+	void TouchInWww(const std::filesystem::path& destination,
+		const std::wstring& name)
+	{
+		std::filesystem::create_directories(destination / L"www");
+		std::ofstream file(destination / L"www" / name, std::ios::binary);
+		file.put('\0');
+	}
+
+
 	// One game filled and born: the folder gets the complete list,
 	// then ConfirmCandidate runs the same three lines production
 	// runs. A fixture that stops being complete yields nothing here,
@@ -193,7 +205,8 @@ TEST(Deploy, ADeployToAMissingFolderCreatesIt)
 
 	ASSERT_TRUE(report) << "a destination that does not exist yet is created";
 	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
-	EXPECT_TRUE(Exists(destination));
+	EXPECT_TRUE(Exists(destination / L"www"))
+		<< "the tool makes the www folder itself";
 }
 
 
@@ -207,16 +220,16 @@ TEST(Deploy, ADeployToAnOccupiedFolderIsRefused)
 	AddGame(game.Path(), GameKind::Oddysee, games);
 
 	TempDir destination;
-	destination.Touch(L"precious.txt");
+	TouchInWww(destination.Path(), L"precious.txt");
 
 	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
 		DeployPolicy::Refuse);
 
 	ASSERT_FALSE(report);
 	EXPECT_EQ(report.error(), DeployError::DestinationTaken);
-	EXPECT_FALSE(Exists(destination.Path() / L"index.html"))
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"index.html"))
 		<< "a refused deployment writes nothing at all";
-	EXPECT_EQ(Entries(destination.Path()).size(), 1u);
+	EXPECT_EQ(Entries(destination.Path() / L"www").size(), 1u);
 }
 
 
@@ -230,9 +243,10 @@ TEST(Deploy, ADeployToAnOccupiedFolderOverwrites)
 	AddGame(game.Path(), GameKind::Oddysee, games);
 
 	TempDir destination;
+	std::filesystem::create_directories(destination.Path() / L"www");
 	{
 		// An earlier deployment, or a file the user edited by hand
-		std::ofstream stale(destination.Path() / L"index.html", std::ios::binary);
+		std::ofstream stale(destination.Path() / L"www" / L"index.html", std::ios::binary);
 		stale << "STALE";
 	}
 
@@ -240,7 +254,7 @@ TEST(Deploy, ADeployToAnOccupiedFolderOverwrites)
 		DeployPolicy::Overwrite);
 
 	ASSERT_TRUE(report);
-	EXPECT_EQ(ReadAll(destination.Path() / L"index.html"), kFresh)
+	EXPECT_EQ(ReadAll(destination.Path() / L"www" / L"index.html"), kFresh)
 		<< "Overwrite must replace what was already there";
 }
 
@@ -326,8 +340,8 @@ TEST(Deploy, ADeployWritesOnlyTheChosenGame)
 
 	ASSERT_TRUE(report);
 	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles-ae"))
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles-ae"))
 		<< "the other game was not chosen, its folder must not exist";
 }
 
@@ -348,8 +362,8 @@ TEST(Deploy, ADeployWritesTheOtherGameWhenChosen)
 
 	ASSERT_TRUE(report);
 	EXPECT_EQ(report->filesCopied, kExoddusDeployed);
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles-ae"));
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles"))
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles-ae"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles"))
 		<< "the other game was not chosen, its folder must not exist";
 }
 
@@ -375,13 +389,13 @@ TEST(Deploy, ADeployWritesBothGamesWhenGivenBoth)
 		<< "nine plus Oddysee plus Exoddus, the count is what tells "
 		   "both apart from one";
 
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles-ae"));
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles-ae"));
 
 	// Each folder holds its own game and nothing of the other
-	EXPECT_EQ(Entries(destination.Path() / L"gamefiles").size(),
+	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
 		kOddyseeFiles.size());
-	EXPECT_EQ(Entries(destination.Path() / L"gamefiles-ae").size(),
+	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles-ae").size(),
 		kExoddusFiles.size());
 }
 
@@ -407,7 +421,7 @@ TEST(Deploy, ADeployCopiesTheRequiredListNotTheScan)
 	ASSERT_TRUE(report);
 	EXPECT_EQ(report->filesCopied, kOddyseeDeployed)
 		<< "the extra file is not part of the game and does not travel";
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"AbeWin.exe"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles" / L"AbeWin.exe"));
 }
 
 
@@ -421,13 +435,13 @@ TEST(Deploy, ADeployKeepsFilesItDidNotWrite)
 	AddGame(game.Path(), GameKind::Oddysee, games);
 
 	TempDir destination;
-	destination.Touch(L"my-readme.txt");
+	TouchInWww(destination.Path(), L"my-readme.txt");
 
 	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
 		DeployPolicy::Overwrite);
 
 	ASSERT_TRUE(report);
-	EXPECT_TRUE(Exists(destination.Path() / L"my-readme.txt"))
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"my-readme.txt"))
 		<< "Overwrite means the names this deployment writes, and only those";
 }
 
@@ -456,7 +470,12 @@ TEST(Deploy, ADeployWritesNothingElse)
 	expected.push_back(L"gamefiles");
 	std::sort(expected.begin(), expected.end());
 
-	EXPECT_EQ(Entries(destination.Path()), expected);
+	EXPECT_EQ(Entries(destination.Path() / L"www"), expected);
+
+	// And the folder the user chose gains one folder and nothing
+	// else: the deployment lives in www and nowhere outside it
+	const std::vector<std::wstring> chosen = { L"www" };
+	EXPECT_EQ(Entries(destination.Path()), chosen);
 }
 
 
@@ -495,8 +514,8 @@ TEST(Deploy, ADeployFromAMissingImageFails)
 	ASSERT_FALSE(report);
 	EXPECT_EQ(report.error(), DeployError::CopyFailed);
 
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
-	EXPECT_TRUE(Entries(destination.Path() / L"gamefiles").empty())
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
+	EXPECT_TRUE(Entries(destination.Path() / L"www" / L"gamefiles").empty())
 		<< "an image that will not open writes no game file at all";
 }
 
@@ -533,14 +552,14 @@ TEST(Deploy, ADeployWritesAnImageIntoTheGameFolder)
 	// and twenty five, which is what proves both write the same thing
 	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
 
-	EXPECT_TRUE(Exists(destination.Path() / L"gamefiles"));
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles-ae"));
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles-ae"));
 
-	EXPECT_EQ(Entries(destination.Path() / L"gamefiles").size(),
+	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
 		kOddyseeFiles.size());
 
 	// The image carries its own installer and launcher. They are in
 	// the source, they are not in the required list, and they stay
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"AbeWin.exe"));
-	EXPECT_FALSE(Exists(destination.Path() / L"gamefiles" / L"Auto.exe"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles" / L"AbeWin.exe"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles" / L"Auto.exe"));
 }

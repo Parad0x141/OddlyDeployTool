@@ -50,6 +50,14 @@ namespace OddlyDeployTool
 	};
 
 
+	// The folder the deployment lands in: the one an upload step
+	// pushes to a server, made by the tool inside the folder the
+	// user chose. The folder they chose is never judged and never
+	// written to, so it can hold whatever they keep there, and only
+	// www is probed, created and filled
+	inline constexpr std::wstring_view kUploadFolder = L"www";
+
+
 	inline std::expected<DestinationState, std::error_code> ProbeDestination(const std::filesystem::path& destination)
 	{
 		std::error_code err{};
@@ -175,8 +183,13 @@ namespace OddlyDeployTool
 		if (games.empty())
 			return std::unexpected(DeployError::NoGameFiles);
 
+		// Everything goes into the www folder and it is that folder
+		// alone which is judged and made. The folder the user chose
+		// is left alone, which is what lets it hold their own files
+		const std::filesystem::path upload = destination / kUploadFolder;
+
 		const std::expected<DestinationState, std::error_code> probe =
-			ProbeDestination(destination);
+			ProbeDestination(upload);
 
 		if (!probe)
 			return std::unexpected(DeployError::BadDestination);
@@ -186,7 +199,7 @@ namespace OddlyDeployTool
 		case DestinationState::Missing:
 		{
 			std::error_code err;
-			std::filesystem::create_directories(destination, err);
+			std::filesystem::create_directories(upload, err);
 
 			if (err)
 				return std::unexpected(DeployError::BadDestination);
@@ -209,14 +222,14 @@ namespace OddlyDeployTool
 
 		DeployReport report{};
 
-		// The nine release files, always, always at the root
+		// The nine release files, always, always at the root of www
 		{
 			std::error_code err;
 
 			for (const std::wstring_view name : kReleaseFiles)
 			{
 				std::filesystem::copy_file(runtime.origin / name,
-					destination / name,
+					upload / name,
 					std::filesystem::copy_options::overwrite_existing, err);
 
 				if (err)
@@ -239,19 +252,19 @@ namespace OddlyDeployTool
 				isOddysee ? std::span<const std::wstring_view>(kOddyseeFiles)
 				: std::span<const std::wstring_view>(kExoddusFiles);
 
-			const std::filesystem::path target = destination / folder;
+			const std::filesystem::path gameFolder = upload / folder;
 
 			std::error_code err;
-			std::filesystem::create_directories(target, err);
+			std::filesystem::create_directories(gameFolder, err);
 
 			if (err)
 				return std::unexpected(DeployError::BadDestination);
 
 			// Two transports, one result: the required names ending up
-			// in target. Which one runs is decided by the origin alone
+			// in gameFolder. Which one runs is decided by the origin alone
 			if (IsImage(game.origin))
 			{
-				const auto written = CopyFromImage(game, list, target);
+				const auto written = CopyFromImage(game, list, gameFolder);
 
 				if (!written)
 					return std::unexpected(written.error());
@@ -262,7 +275,7 @@ namespace OddlyDeployTool
 
 			for (const std::wstring_view name : list)
 			{
-				std::filesystem::copy_file(game.origin / name, target / name,
+				std::filesystem::copy_file(game.origin / name, gameFolder / name,
 					std::filesystem::copy_options::overwrite_existing, err);
 
 				if (err)
