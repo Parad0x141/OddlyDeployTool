@@ -199,10 +199,17 @@ namespace OddlyDeployTool
 	// games. Both ways of not being a source end here, and what comes
 	// out is never scanned or judged again by anything below. The
 	// image transport runs the same three steps with ISOReader on the
-	// first line instead of ScanFolder
+	// first line instead of ScanFolder.
+	//
+	// reason is for the one caller that has to explain itself to a
+	// user: the discovery passes none and gets nothing back, a folder
+	// the user picked gets the line that tells them why it was not
+	// taken. It stays a side channel and never a return value, so
+	// nothing downstream can mistake a message for an outcome
 	inline void ConfirmCandidate(const std::filesystem::path& folder,
 		std::vector<GameSource>& out,
-		std::unordered_set<std::wstring>& seen)
+		std::unordered_set<std::wstring>& seen,
+		std::wstring* reason = nullptr)
 	{
 		if (!seen.insert(DedupKey(folder)).second)
 			return; // the same folder reached from two sources
@@ -210,12 +217,23 @@ namespace OddlyDeployTool
 		auto files = ScanFolder(folder);
 
 		if (!files)
+		{
+			if (reason != nullptr)
+				*reason = L"This folder could not be read.";
+
 			return; // unreadable, a candidate less and never an error
+		}
 
 		const GameKind kind = IdentifyGame(*files);
 
 		if (kind == GameKind::Unknown)
+		{
+			if (reason != nullptr)
+				*reason = L"This folder does not hold a complete copy "
+					L"of either game.";
+
 			return; // read fine, simply not a game
+		}
 
 		out.push_back({ kind, folder, std::move(*files) });
 	}
@@ -228,10 +246,11 @@ namespace OddlyDeployTool
 	// which is the one difference between the two transports. An
 	// image that will not open, or that holds neither game, ends
 	// here: a candidate less, never an error, and never a source
-	// made halfway
+	// made halfway. reason works the same way it does above
 	inline void ConfirmImage(const std::filesystem::path& image,
 		std::vector<GameSource>& out,
-		std::unordered_set<std::wstring>& seen)
+		std::unordered_set<std::wstring>& seen,
+		std::wstring* reason = nullptr)
 	{
 		if (!seen.insert(DedupKey(image)).second)
 			return; // the same image reached from two sources
@@ -239,12 +258,22 @@ namespace OddlyDeployTool
 		ISOReader reader(image);
 
 		if (!reader.IsOpen())
+		{
+			if (reason != nullptr)
+				*reason = L"This image could not be read.";
+
 			return; // not an image anyone can read
+		}
 
 		auto entries = reader.ListFiles();
 
 		if (!entries)
+		{
+			if (reason != nullptr)
+				*reason = L"This image could not be read.";
+
 			return; // opened, but its directory would not walk
+		}
 
 		FoundFiles files;
 		files.reserve(entries->size());
@@ -259,7 +288,13 @@ namespace OddlyDeployTool
 		const GameKind kind = IdentifyGame(files);
 
 		if (kind == GameKind::Unknown)
+		{
+			if (reason != nullptr)
+				*reason = L"This image does not hold a complete copy "
+					L"of either game.";
+
 			return; // read fine, simply not a game
+		}
 
 		out.push_back({ kind, image, std::move(files) });
 	}

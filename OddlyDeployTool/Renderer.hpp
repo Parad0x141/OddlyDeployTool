@@ -14,6 +14,8 @@
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
+#include "Style.hpp" // ApplyOddlyStyle, the one call that dresses ImGui
+
 // The one library this file needs, declared here rather than in the
 // project settings so it travels with the code that uses it
 #pragma comment(lib, "d3d11.lib")
@@ -27,6 +29,20 @@ struct Renderer
 	{
 		IMGUI_CHECKVERSION();
 		ImGui::CreateContext();
+
+		// No ini file. ImGui would drop one next to the executable,
+		// and the folder this tool writes into is meant to hold the
+		// release and nothing else
+		ImGui::GetIO().IniFilename = nullptr;
+
+		// The look, and the one number everything in it is scaled
+		// by: the DPI of the monitor the window is on, read here
+		// because this is the first place the window and the
+		// context both exist. It has to happen before the first
+		// frame, since that is when the font is rasterised. The
+		// call is qualified because the renderer lives outside the
+		// namespace of the tool and the style does not
+		OddlyDeployTool::ApplyOddlyStyle(DpiScale(window));
 
 		if (!CreateDevice(window) || !ImGui_ImplWin32_Init(window) ||
 			!ImGui_ImplDX11_Init(device, context))
@@ -100,6 +116,16 @@ struct Renderer
 	}
 
 private:
+	// The monitor's DPI as a scale: 1.0 at 96 dots per inch, 1.25
+	// on the 125 percent screen this tool was built on. Zero comes
+	// back from a window that is already gone, and 96 is the only
+	// honest answer for one that cannot say
+	static float DpiScale(HWND window)
+	{
+		const UINT dpi = GetDpiForWindow(window);
+		return static_cast<float>(dpi == 0 ? 96u : dpi) / 96.0f;
+	}
+
 	// The whole output in one call: the device and its immediate
 	// context, the swap chain bound to the window, and the view the
 	// frame is drawn into

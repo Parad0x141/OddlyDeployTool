@@ -152,9 +152,11 @@
     <ClInclude Include="Deploy.hpp" />
     <ClInclude Include="FileChecker.hpp" />
     <ClInclude Include="GamePathDiscovery.hpp" />
+    <ClInclude Include="Interface.hpp" />
     <ClInclude Include="ISOReader.hpp" />
     <ClInclude Include="Renderer.hpp" />
     <ClInclude Include="RequiredFiles.hpp" />
+    <ClInclude Include="Style.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

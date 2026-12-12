@@ -20,6 +20,9 @@
     <ClCompile Include="GameDiscoveryTests.cpp">
       <Filter>Fichiers sources</Filter>
     </ClCompile>
+    <ClCompile Include="InterfaceTests.cpp">
+      <Filter>Fichiers sources</Filter>
+    </ClCompile>
     <ClCompile Include="ISOReaderTests.cpp">
       <Filter>Fichiers sources</Filter>
     </ClCompile>
@@ -32,6 +35,9 @@
       <Filter>Fichiers d%27en-tête</Filter>
     </ClInclude>
     <ClInclude Include="..\OddlyDeployTool\GamePathDiscovery.hpp">
+      <Filter>Fichiers d%27en-tête</Filter>
+    </ClInclude>
+    <ClInclude Include="..\OddlyDeployTool\Interface.hpp">
       <Filter>Fichiers d%27en-tête</Filter>
     </ClInclude>
     <ClInclude Include="..\OddlyDeployTool\ISOReader.hpp">

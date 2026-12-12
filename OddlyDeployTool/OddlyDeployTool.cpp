@@ -1,14 +1,39 @@
-// OddlyDeployTool.cpp : the entry point of the tool.
+// OddlyDeployTool.cpp : the entry point of the tool, and the five
+// zones it draws.
 //
 // The window is a plain Win32 window rather than a dialog template,
 // because ImGui draws into its client area: the layout lives in
 // DrawInterface below instead of in an .rc file. The message loop
 // is the standard one, and a frame is three calls into the
 // renderer.
+//
+// Every button reads and writes one WindowState, the same struct
+// the tests build, so the rules about who wins between a pick and
+// the discovery are written once and read back by both sides.
 
 #include <windows.h>
+#include <objbase.h>   // CoInitializeEx, the pickers are COM objects
+#include <shobjidl.h>  // IFileOpenDialog, the folder and image pickers
 
+#include <filesystem>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include "Deploy.hpp"
+#include "GamePathDiscovery.hpp"
+#include "Interface.hpp"
 #include "Renderer.hpp"
+#include "Style.hpp"
+
+// CoInitializeEx, CoCreateInstance and CoTaskMemFree live in ole32.
+// Declared here rather than in the project settings so it travels
+// with the code that uses it
+#pragma comment(lib, "ole32.lib")
+
+// The state, the palette and every helper the window uses are
+// declared in the headers above, in the namespace of the tool
+using namespace OddlyDeployTool;
 
 // ImGui keeps this one out of its header on purpose, so that the
 // header does not drag <windows.h> into every file that includes
@@ -48,17 +73,451 @@ namespace
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
 
-	// The five zones of the tool, added one at a time. For now only
-	// the frame they will live in
-	void DrawInterface()
+
+	// The one dialog behind both pickers: a folder for one, a file
+	// for the other, and the filter that keeps the file picker from
+	// offering everything else. Cancelled, or pointing at something
+	// that is not a path on the disk, and it comes back empty, which
+	// the callers read as "nothing chosen" and leave the state alone
+	std::filesystem::path PickPath(HWND owner, const wchar_t* title,
+		bool folderOnly, const wchar_t* filter)
 	{
-		ImGui::Begin("Oddly Deploy Tool");
-		ImGui::TextUnformatted(
-			"The release folder, the two games, the destination and "
-			"the deploy button come next.");
+		IFileDialog* dialog = nullptr;
+
+		if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+			CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+			return {};
+
+		// GetOptions and SetOptions speak FILEOPENDIALOGOPTIONS and
+		// not DWORD, so the flags live in one of those
+		FILEOPENDIALOGOPTIONS options = FOS_FORCEFILESYSTEM;
+		dialog->GetOptions(&options);
+
+		options = static_cast<FILEOPENDIALOGOPTIONS>(options |
+			FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST);
+
+		if (folderOnly)
+			options = static_cast<FILEOPENDIALOGOPTIONS>(options | FOS_PICKFOLDERS);
+
+		dialog->SetOptions(options);
+		dialog->SetTitle(title);
+
+		if (filter != nullptr)
+		{
+			const COMDLG_FILTERSPEC types[] = { { L"Disc images", filter } };
+			dialog->SetFileTypes(1, types);
+			dialog->SetFileTypeIndex(1);
+		}
+
+		std::filesystem::path result;
+
+		if (SUCCEEDED(dialog->Show(owner)))
+		{
+			IShellItem* item = nullptr;
+
+			if (SUCCEEDED(dialog->GetResult(&item)))
+			{
+				PWSTR name = nullptr;
+
+				// SIGDN_FILESYSPATH and not SIGDN_DESKTOPABSOLUTEPARSING,
+				// because only the first one comes back as a path the
+				// file functions of the standard library can open
+				if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)))
+				{
+					result = name;
+					CoTaskMemFree(name); // Windows allocated it
+				}
+
+				item->Release();
+			}
+		}
+
+		dialog->Release();
+		return result;
+	}
+
+
+	std::filesystem::path PickFolder(HWND owner, const wchar_t* title)
+	{
+		return PickPath(owner, title, true, nullptr);
+	}
+
+
+	std::filesystem::path PickImage(HWND owner, const wchar_t* title)
+	{
+		return PickPath(owner, title, false, L"*.iso");
+	}
+
+
+	// Where the executable sits, and therefore where the destination
+	// points before the user has chosen anything: the one default
+	// that cannot be wrong, because it exists on every machine and
+	// is the folder the tool was started from
+	std::filesystem::path ExecutableFolder()
+	{
+		std::wstring buffer(32768, L'\0');
+
+		const DWORD length = GetModuleFileNameW(nullptr, buffer.data(),
+			static_cast<DWORD>(buffer.size()));
+
+		if (length == 0 || length >= buffer.size())
+			return {};
+
+		buffer.resize(length);
+		return std::filesystem::path(buffer).parent_path();
+	}
+
+
+	// What the release line says when the folder did not pass: the
+	// names while they are few enough to read, the count when they
+	// are not. A folder holding nothing at all is the count, since
+	// nine names in a row tell the user no more than "none of them"
+	std::wstring ReleaseReport(const MissingFiles& missing)
+	{
+		if (missing.size() <= kInlineMissingLimit)
+			return L"Missing: " + DescribeMissing(missing);
+
+		return L"Missing " + std::to_wstring(missing.size()) + L" of the " +
+			std::to_wstring(kReleaseFiles.size()) + L" release files";
+	}
+
+
+	// The release folder was picked, so it is scanned and validated
+	// here and nowhere else. The folder itself is kept even when it
+	// fails, because the user has to see which one was judged, and
+	// the report says why it was not taken
+	void SelectRelease(WindowState& state, const std::filesystem::path& folder)
+	{
+		state.releaseFolder = folder;
+
+		const auto files = ScanFolder(folder);
+
+		if (!files)
+		{
+			state.releaseReady = false;
+			state.releaseReport = L"This folder could not be read.";
+			return;
+		}
+
+		const auto valid = ValidateReleaseFiles(*files);
+
+		state.releaseReady = valid.has_value();
+		state.releaseReport = valid ? std::wstring{} : ReleaseReport(valid.error());
+	}
+
+
+	// One row of the games zone: a folder or an image the user
+	// picked, run through the same builder the discovery uses. An
+	// empty answer leaves the previous pick where it was, so a bad
+	// choice never costs them a good one, and the reason comes back
+	// in the report line instead of in a popup
+	void SelectGame(GameRow& row, HWND owner, bool asImage)
+	{
+		const std::filesystem::path picked = asImage
+			? PickImage(owner, L"Select an ISO image")
+			: PickFolder(owner, L"Select a game folder");
+
+		if (picked.empty())
+			return;
+
+		std::vector<GameSource> found;
+		std::unordered_set<std::wstring> seen;
+		std::wstring reason;
+
+		if (asImage)
+			ConfirmImage(picked, found, seen, &reason);
+		else
+			ConfirmCandidate(picked, found, seen, &reason);
+
+		if (found.empty())
+		{
+			row.report = std::move(reason);
+			row.reportIsError = true;
+			return;
+		}
+
+		row.chosen = std::move(found.front());
+		row.report = L"Using your pick.";
+		row.reportIsError = false;
+	}
+
+
+	// The discovery runs once, before the first frame: default
+	// paths only, and only what the validation confirmed. A row that
+	// already holds a source keeps it, which at this point means the
+	// first game of its kind found on the machine
+	void DiscoverInto(WindowState& state)
+	{
+		for (const GameSource& found : DiscoverGames())
+		{
+			for (GameRow& row : state.games)
+			{
+				if (row.kind == found.kind &&
+					row.discovered.kind == GameKind::Unknown)
+				{
+					row.discovered = found;
+				}
+			}
+		}
+	}
+
+
+	std::wstring DescribeError(DeployError error)
+	{
+		switch (error)
+		{
+		case DeployError::NoGameFiles:      return L"No game was chosen.";
+		case DeployError::DestinationTaken: return L"The destination already contains files.";
+		case DeployError::BadDestination:   return L"The destination could not be used.";
+		case DeployError::CopyFailed:       return L"A file could not be copied.";
+		}
+
+		return L"The deployment failed.";
+	}
+
+
+	// The deploy button, and the only place that writes to disk.
+	// Refuse runs first so an occupied destination stops before a
+	// single file is written, and the refusal is the one outcome
+	// that becomes a question instead of a message
+	void RunDeploy(WindowState& state, DeployPolicy policy)
+	{
+		const std::vector<GameSource> games = ChosenGames(state.games);
+		const auto report = Deploy(RuntimeSource{ state.releaseFolder },
+			games, state.destination, policy);
+
+		if (!report)
+		{
+			if (report.error() == DeployError::DestinationTaken)
+			{
+				state.confirmOverwrite = true;
+				return;
+			}
+
+			state.status = DescribeError(report.error());
+			state.statusIsError = true;
+			return;
+		}
+
+		state.status = L"Deployed " + std::to_wstring(report->filesCopied) +
+			L" files to " + state.destination.wstring();
+		state.statusIsError = false;
+	}
+
+
+	// The first zone: the folder the nine release files come from
+	void DrawRelease(WindowState& state, HWND owner)
+	{
+		ImGui::SeparatorText("RELEASE FOLDER");
+
+		if (ImGui::Button("Select release folder"))
+			SelectRelease(state, PickFolder(owner, L"Select the release folder"));
+
+		ImGui::SameLine();
+
+		if (state.releaseFolder.empty())
+			ImGui::TextColored(Palette::Muted, "no folder chosen yet");
+		else
+			ImGui::TextUnformatted(ToUtf8(state.releaseFolder.wstring()).c_str());
+
+		if (!state.releaseReport.empty())
+			ImGui::TextColored(Palette::Red, "%s",
+				ToUtf8(state.releaseReport).c_str());
+	}
+
+
+	// The second zone: one row per game, the discovery first and the
+	// pick over it. The buttons never clear a pick on their own, a
+	// pick is only replaced by another pick or by the clear button
+	void DrawGame(GameRow& row, HWND owner)
+	{
+		ImGui::PushID(static_cast<int>(row.kind));
+
+		const GameSource* source = Effective(row);
+
+		ImGui::TextUnformatted(ToUtf8(GameLabel(row.kind)).c_str());
+		ImGui::SameLine();
+		ImGui::TextColored(source != nullptr ? Palette::Green : Palette::Muted,
+			source != nullptr ? "found" : "not found");
+
+		if (source != nullptr)
+		{
+			const bool isPicked = (row.chosen.kind != GameKind::Unknown);
+
+			ImGui::TextColored(Palette::Muted, "%s%s",
+				ToUtf8(source->origin.wstring()).c_str(),
+				isPicked ? "   (your pick)" : "");
+		}
+
+		if (ImGui::Button("Select folder"))
+			SelectGame(row, owner, false);
+
+		ImGui::SameLine();
+
+		if (ImGui::Button("Select ISO file"))
+			SelectGame(row, owner, true);
+
+		if (row.chosen.kind != GameKind::Unknown)
+		{
+			ImGui::SameLine();
+
+			if (ImGui::Button("Clear"))
+			{
+				row.chosen = GameSource{};
+				row.report.clear();
+				row.reportIsError = false;
+			}
+		}
+
+		if (!row.report.empty())
+			ImGui::TextColored(row.reportIsError ? Palette::Red : Palette::Green,
+				"%s", ToUtf8(row.report).c_str());
+
+		ImGui::PopID();
+	}
+
+
+	// The third zone: where the deployment is written, starting at
+	// the folder the executable was started from
+	void DrawDestination(WindowState& state, HWND owner)
+	{
+		ImGui::SeparatorText("DESTINATION");
+
+		if (ImGui::Button("Select destination"))
+		{
+			const std::filesystem::path picked =
+				PickFolder(owner, L"Select the destination folder");
+
+			if (!picked.empty())
+				state.destination = picked;
+		}
+
+		ImGui::SameLine();
+
+		if (state.destination.empty())
+			ImGui::TextColored(Palette::Muted, "no folder chosen yet");
+		else
+			ImGui::TextUnformatted(ToUtf8(state.destination.wstring()).c_str());
+	}
+
+
+	// The fourth zone: the one button that writes, disabled until
+	// there is something to write and somewhere to write it to
+	void DrawDeploy(WindowState& state)
+	{
+		const bool ready = state.releaseReady &&
+			!state.destination.empty() &&
+			!ChosenGames(state.games).empty();
+
+		ImGui::PushStyleColor(ImGuiCol_Button, Palette::Primary);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Palette::PrimaryHovered);
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, Palette::PrimaryActive);
+
+		ImGui::BeginDisabled(!ready);
+
+		if (ImGui::Button("Deploy", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+			RunDeploy(state, DeployPolicy::Refuse);
+
+		ImGui::EndDisabled();
+		ImGui::PopStyleColor(3);
+	}
+
+
+	// The fifth zone, and the question the fourth one can raise: an
+	// occupied destination is asked about before anything is
+	// written, and the only two answers offered are the ones that
+	// were decided on. Cancel closes it, Overwrite runs the deploy
+	// again with the permission to overwrite
+	void DrawStatus(WindowState& state)
+	{
+		if (state.confirmOverwrite)
+		{
+			ImGui::OpenPopup("The destination is not empty");
+			state.confirmOverwrite = false;
+		}
+
+		ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
+
+		if (ImGui::BeginPopupModal("The destination is not empty", nullptr,
+			ImGuiWindowFlags_AlwaysAutoResize))
+		{
+			ImGui::TextUnformatted(
+				"The destination already contains files.\n"
+				"Deploying overwrites what is there.");
+
+			ImGui::Separator();
+
+			if (ImGui::Button("Cancel", ImVec2(140.0f, 0.0f)))
+				ImGui::CloseCurrentPopup();
+
+			ImGui::SetItemDefaultFocus();
+
+			ImGui::SameLine();
+
+			if (ImGui::Button("Overwrite", ImVec2(140.0f, 0.0f)))
+			{
+				RunDeploy(state, DeployPolicy::Overwrite);
+				ImGui::CloseCurrentPopup();
+			}
+
+			ImGui::EndPopup();
+		}
+
+		if (!state.status.empty())
+			ImGui::TextColored(state.statusIsError ? Palette::Red : Palette::Green,
+				"%s", ToUtf8(state.status).c_str());
+	}
+
+
+	// Everything the window draws, in the order the zones are laid
+	// out. The window covers the whole client area and does not
+	// scroll away, so the layout is one column from the title to the
+	// status line
+	void DrawInterface(WindowState& state, HWND owner)
+	{
+		const ImGuiViewport* viewport = ImGui::GetMainViewport();
+
+		ImGui::SetNextWindowPos(viewport->WorkPos);
+		ImGui::SetNextWindowSize(viewport->WorkSize);
+
+		ImGui::Begin("Oddly Deploy Tool", nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+			ImGuiWindowFlags_NoSavedSettings);
+
+		// The title is the one place a bigger font is worth asking
+		// for: it goes back to the normal size on the next line, so
+		// nothing else in the window is scaled twice
+		ImGui::SetWindowFontScale(1.7f);
+		ImGui::TextColored(Palette::Amber, "ODDLY DEPLOY TOOL");
+		ImGui::SetWindowFontScale(1.0f);
+
+		ImGui::TextColored(Palette::Muted, "Your files, your server.");
+		ImGui::Spacing();
+
+		DrawRelease(state, owner);
+		ImGui::Spacing();
+
+		ImGui::SeparatorText("GAMES");
+
+		for (GameRow& row : state.games)
+		{
+			DrawGame(row, owner);
+			ImGui::Spacing();
+		}
+
+		DrawDestination(state, owner);
+		ImGui::Spacing();
+
+		ImGui::Separator();
+		DrawDeploy(state);
+		ImGui::Spacing();
+
+		DrawStatus(state);
+
 		ImGui::End();
 	}
-}
+} // namespace
 
 
 // Returns only once the window is gone, because the loop below runs
@@ -67,6 +526,20 @@ namespace
 // be called
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
+	// The first line, and before anything is created: this tells
+	// Windows to hand the window physical pixels at the monitor's
+	// own resolution instead of a 96 DPI canvas it then stretches
+	// blurry. It also fails silently if a manifest already claimed
+	// the process, which is the right answer either way
+	ImGui_ImplWin32_EnableDpiAwareness();
+
+	// The pickers are COM objects, and this is the only thing in
+	// the tool that needs the apartment. A failure here is not
+	// fatal: the pickers would then come back empty and the buttons
+	// would simply do nothing
+	const bool comReady = SUCCEEDED(
+		CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+
 	WNDCLASSEXW windowClass = { sizeof(windowClass) };
 	windowClass.style = CS_CLASSDC;
 	windowClass.lpfnWndProc = WindowProcedure;
@@ -75,8 +548,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	windowClass.lpszClassName = L"OddlyDeployToolWindow";
 	RegisterClassExW(&windowClass);
 
+	// Physical pixels, at 125 percent on the machine this was built
+	// on: big enough that the zones do not crowd each other once
+	// the style has scaled them up
 	HWND window = CreateWindowW(windowClass.lpszClassName,
-		L"Oddly Deploy Tool", WS_OVERLAPPEDWINDOW, 100, 100, 900, 620,
+		L"Oddly Deploy Tool", WS_OVERLAPPEDWINDOW, 100, 100, 1200, 840,
 		nullptr, nullptr, instance, nullptr);
 
 	Renderer renderer;
@@ -91,12 +567,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 			DestroyWindow(window);
 
 		UnregisterClassW(windowClass.lpszClassName, instance);
+
+		if (comReady)
+			CoUninitialize();
+
 		return 1;
 	}
+
+	WindowState state = MakeState();
+	state.destination = ExecutableFolder();
 
 	g_renderer = &renderer;
 	ShowWindow(window, SW_SHOWDEFAULT);
 	UpdateWindow(window);
+
+	// The discovery before the first frame, so the window opens
+	// with the answers already in place instead of filling itself
+	// in while the user reads it
+	DiscoverInto(state);
 
 	bool running = true;
 
@@ -115,7 +603,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 			break;
 
 		renderer.BeginFrame();
-		DrawInterface();
+		DrawInterface(state, window);
 		renderer.Present();
 	}
 
@@ -124,6 +612,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	g_renderer = nullptr;
 	renderer.Shutdown();
 	UnregisterClassW(windowClass.lpszClassName, instance);
+
+	if (comReady)
+		CoUninitialize();
 
 	return 0;
 }

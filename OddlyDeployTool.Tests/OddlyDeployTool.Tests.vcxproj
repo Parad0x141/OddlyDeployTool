@@ -172,12 +172,14 @@
     <ClCompile Include="DeployTests.cpp" />
     <ClCompile Include="FileCheckerTests.cpp" />
     <ClCompile Include="GameDiscoveryTests.cpp" />
+    <ClCompile Include="InterfaceTests.cpp" />
     <ClCompile Include="ISOReaderTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\OddlyDeployTool\Deploy.hpp" />
     <ClInclude Include="..\OddlyDeployTool\FileChecker.hpp" />
     <ClInclude Include="..\OddlyDeployTool\GamePathDiscovery.hpp" />
+    <ClInclude Include="..\OddlyDeployTool\Interface.hpp" />
     <ClInclude Include="..\OddlyDeployTool\ISOReader.hpp" />
     <ClInclude Include="..\OddlyDeployTool\RequiredFiles.hpp" />
   </ItemGroup>
