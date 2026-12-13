@@ -15,6 +15,7 @@
 #include <objbase.h>   // CoInitializeEx, the pickers are COM objects
 #include <shobjidl.h>  // IFileOpenDialog, the folder and image pickers
 
+#include <cmath>        // std::ceil, the window height is a float
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -477,11 +478,37 @@ namespace
 	}
 
 
+	// The window has no grip and no maximize box, so its height is
+	// the layout's to decide and not the user's: the client area is
+	// asked for exactly the height the last row needs, and the frame
+	// around it keeps its own. Nothing happens when the two already
+	// agree, which is every frame once the layout has settled, so
+	// this cannot loop
+	void FitWindowHeight(HWND window, float neededHeight)
+	{
+		RECT outer{};
+		GetWindowRect(window, &outer);
+
+		RECT inner{};
+		GetClientRect(window, &inner);
+
+		const LONG wanted = static_cast<LONG>(std::ceil(neededHeight));
+
+		if (inner.bottom == wanted)
+			return;
+
+		SetWindowPos(window, nullptr, 0, 0, outer.right - outer.left,
+			wanted + (outer.bottom - outer.top - inner.bottom),
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+
+
 	// Everything the window draws, in the order the zones are laid
 	// out. The window covers the whole client area and does not
 	// scroll away, so the layout is one column from the title to the
-	// status line
-	void DrawInterface(WindowState& state, HWND owner)
+	// status line, and the height that column needs comes back for
+	// the caller to cut the window to
+	float DrawInterface(WindowState& state, HWND owner)
 	{
 		const ImGuiViewport* viewport = ImGui::GetMainViewport();
 
@@ -521,9 +548,19 @@ namespace
 		DrawDeploy(state);
 		ImGui::Spacing();
 
+		// Measured here and not after the status zone: the modal
+		// that zone can open is a window of its own, and the
+		// cursor would then be reading that one's coordinates
+		// rather than this window's. The bottom padding of the
+		// window is the rest of the height it needs
+		const float needed = ImGui::GetCursorPosY() +
+			ImGui::GetStyle().WindowPadding.y;
+
 		DrawStatus(state);
 
 		ImGui::End();
+
+		return needed;
 	}
 } // namespace
 
@@ -558,9 +595,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 
 	// Physical pixels, at 125 percent on the machine this was built
 	// on: big enough that the zones do not crowd each other once
-	// the style has scaled them up
+	// the style has scaled them up. The style is the plain one minus
+	// the grip and the maximize box, so the window is never resized
+	// by hand: its height is the layout's to decide below, and its
+	// width is the one picked here
 	HWND window = CreateWindowW(windowClass.lpszClassName,
-		L"ODT v0.2", WS_OVERLAPPEDWINDOW, 100, 100, 1200, 840,
+		L"ODT v0.2", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
+		WS_MINIMIZEBOX, 100, 100, 1200, 840,
 		nullptr, nullptr, instance, nullptr);
 
 	Renderer renderer;
@@ -586,13 +627,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	state.destination = ExecutableFolder();
 
 	g_renderer = &renderer;
-	ShowWindow(window, SW_SHOWDEFAULT);
-	UpdateWindow(window);
 
 	// The discovery before the first frame, so the window opens
 	// with the answers already in place instead of filling itself
 	// in while the user reads it
 	DiscoverInto(state);
+
+	// One frame while the window is still hidden: the layout is
+	// laid out once, the window is cut to the height that layout
+	// needs, and only then does it appear. The window cannot be
+	// resized by hand, so this is where its size is decided
+	renderer.BeginFrame();
+	const float needed = DrawInterface(state, window);
+	renderer.Present();
+	FitWindowHeight(window, needed);
+
+	ShowWindow(window, SW_SHOWDEFAULT);
+	UpdateWindow(window);
 
 	bool running = true;
 
@@ -611,8 +662,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 			break;
 
 		renderer.BeginFrame();
-		DrawInterface(state, window);
+		const float needed = DrawInterface(state, window);
 		renderer.Present();
+
+		// The height is checked again because a report line is not
+		// there on the first frame: a refused release folder or a
+		// refused pick adds a row, and the window follows it
+		FitWindowHeight(window, needed);
 	}
 
 	// The window is already destroyed by now, WM_DESTROY is what
