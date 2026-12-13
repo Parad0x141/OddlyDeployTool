@@ -72,12 +72,39 @@ namespace OddlyDeployTool
 		}
 
 
-		// The bytes of one entry, ready to be written to the deployment folder
-		std::expected<std::vector<std::byte>, std::error_code> ReadFile(
-			const IsoEntry& entry)
+		// The bytes of one entry, handed to out as they come off the
+		// image rather than gathered first: a file the size of
+		// Exoddus' sounds.dat never has to exist in memory, once or
+		// twice, for the copy to happen
+		std::expected<void, std::error_code> ReadFile(
+			const IsoEntry& entry, std::ostream& out)
 		{
-			return ReadRange(static_cast<std::uint64_t>(entry.record.lba) * kSectorSize,
-				entry.record.size);
+			std::uint64_t offset =
+				static_cast<std::uint64_t>(entry.record.lba) * kSectorSize;
+			std::uint32_t left = entry.record.size;
+
+			while (left > 0)
+			{
+				const std::uint32_t block =
+					(left < kBlockSize) ? left : kBlockSize;
+
+				const auto bytes = ReadRange(offset, block);
+
+				if (!bytes)
+					return std::unexpected(bytes.error());
+
+				out.write(reinterpret_cast<const char*>(bytes->data()),
+					static_cast<std::streamsize>(bytes->size()));
+
+				if (!out)
+					return std::unexpected(
+						std::make_error_code(std::errc::io_error));
+
+				offset += block;
+				left -= block;
+			}
+
+			return {};
 		}
 
 
@@ -85,6 +112,7 @@ namespace OddlyDeployTool
 
 
 		static constexpr std::uint32_t kSectorSize = 2048;
+		static constexpr std::uint32_t kBlockSize = 1024 * 1024;
 		static constexpr int kMaxDepth = 8;
 
 

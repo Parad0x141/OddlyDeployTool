@@ -732,4 +732,31 @@ TEST(Deploy, ADeployWritesAnImageIntoTheGameFolder)
 	// the source, they are not in the required list, and they stay
 	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles" / L"AbeWin.exe"));
 	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"gamefiles" / L"Auto.exe"));
+
+	// Every copy on disk is the size the image gives it. The image
+	// is read in blocks and never in one piece, so a block that
+	// stopped short would show up here and nowhere else
+	ISOReader reader(iso);
+	auto listed = reader.ListFiles();
+	ASSERT_TRUE(listed);
+
+	for (const std::wstring_view name : kOddyseeFiles)
+	{
+		const auto it = std::find_if(listed->begin(), listed->end(),
+			[name](const IsoEntry& entry)
+			{
+				std::wstring folded = entry.name;
+				ToLowerInPlace(folded);
+				return folded == name;
+			});
+
+		ASSERT_NE(it, listed->end()) << ToUtf8(std::wstring(name));
+
+		std::error_code err;
+		const std::uintmax_t bytes = std::filesystem::file_size(
+			destination.Path() / L"www" / L"gamefiles" / std::wstring(name), err);
+
+		ASSERT_FALSE(err) << ToUtf8(std::wstring(name));
+		EXPECT_EQ(bytes, it->record.size) << ToUtf8(std::wstring(name));
+	}
 }

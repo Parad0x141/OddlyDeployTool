@@ -4,7 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <cstddef>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -122,10 +122,11 @@ TEST(ISOReader, ReadFileReturnsTheStoredBytes)
 		[](const IsoEntry& entry) { return Folded(entry.name) == "abemorph.ddv"; });
 	ASSERT_NE(it, entries->end());
 
-	auto bytes = reader.ReadFile(*it);
-	ASSERT_TRUE(bytes);
-	ASSERT_EQ(bytes->size(), 512u) << "the fixture stores 512 bytes";
+	std::ostringstream bytes;
+	const auto read = reader.ReadFile(*it, bytes);
+	ASSERT_TRUE(read) << "the entry must read back";
+	ASSERT_EQ(bytes.str().size(), 512u) << "the fixture stores 512 bytes";
 
-	for (const std::byte byte : *bytes)
-		EXPECT_EQ(std::to_integer<unsigned char>(byte), 'A');
+	for (const char byte : bytes.str())
+		EXPECT_EQ(static_cast<unsigned char>(byte), 'A');
 }

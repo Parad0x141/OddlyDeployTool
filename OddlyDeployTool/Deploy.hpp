@@ -165,17 +165,14 @@ namespace OddlyDeployTool
 			if (it == entries->end())
 				return std::unexpected(DeployError::CopyFailed);
 
-			const auto bytes = reader.ReadFile(*it);
-
-			if (!bytes)
-				return std::unexpected(DeployError::CopyFailed);
-
+			// The image is read in blocks straight into the file, so
+			// no copy of a game file is ever held in memory here
 			std::ofstream out(target / name, std::ios::binary);
-			out.write(reinterpret_cast<const char*>(bytes->data()),
-				static_cast<std::streamsize>(bytes->size()));
+			const std::expected<void, std::error_code> read =
+				reader.ReadFile(*it, out);
 			out.close();
 
-			if (!out)
+			if (!read || !out)
 				return std::unexpected(DeployError::CopyFailed);
 
 			++written;
