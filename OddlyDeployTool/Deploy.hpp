@@ -27,6 +27,10 @@ namespace OddlyDeployTool
 		NotADirectory,
 	};
 
+	// The two answers to an occupied www folder. Refuse stops
+	// before anything is written, Overwrite empties the folder
+	// first: from the moment the user agrees, www holds this
+	// deployment and nothing else
 	enum class DeployPolicy : uint8_t
 	{
 		Refuse,
@@ -285,10 +289,29 @@ namespace OddlyDeployTool
 			break;
 
 		case DestinationState::Occupied:
+		{
 			if (policy == DeployPolicy::Refuse)
 				return std::unexpected(DeployError::DestinationTaken);
 
+			// The user agreed to an occupied folder, so that folder
+			// starts over before the first copy. What this really
+			// buys is the file the new list no longer holds: an
+			// update of the runtime alone would otherwise leave it
+			// in place, looking exactly like part of the deployment.
+			// A failure here stops the deploy with nothing written
+			std::error_code err;
+			std::filesystem::remove_all(upload, err);
+
+			if (err)
+				return std::unexpected(DeployError::BadDestination);
+
+			std::filesystem::create_directories(upload, err);
+
+			if (err)
+				return std::unexpected(DeployError::BadDestination);
+
 			break;
+		}
 
 		case DestinationState::NotADirectory:
 			return std::unexpected(DeployError::BadDestination);

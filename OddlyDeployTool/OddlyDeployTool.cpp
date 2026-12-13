@@ -435,7 +435,7 @@ namespace
 	// occupied destination is asked about before anything is
 	// written, and the only two answers offered are the ones that
 	// were decided on. Cancel closes it, Overwrite runs the deploy
-	// again with the permission to overwrite
+	// again with the permission to empty the folder first
 	void DrawStatus(WindowState& state)
 	{
 		if (state.confirmOverwrite)
@@ -451,7 +451,7 @@ namespace
 		{
 			ImGui::TextUnformatted(
 				"The www folder already contains files.\n"
-				"Deploying overwrites what is there.");
+				"Deploying clears it first, then writes this deployment.");
 
 			ImGui::Separator();
 

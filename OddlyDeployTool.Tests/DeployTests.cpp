@@ -430,8 +430,16 @@ TEST(Deploy, ADeployCopiesTheRequiredListNotTheScan)
 }
 
 
-TEST(Deploy, ADeployKeepsFilesItDidNotWrite)
+TEST(Deploy, ADeployEmptiesAnOccupiedFolder)
 {
+	// The user said yes to an occupied folder, so from that moment
+	// www holds this deployment and nothing else. Two kinds of
+	// leftovers are put here on purpose: a file at the root, which
+	// is the user's own, and a stale file inside the game folder
+	// that the required list no longer names. The second one is the
+	// real reason for the wipe: an update of the runtime alone
+	// would leave it sitting there, looking exactly like part of
+	// the new deployment
 	TempDir release;
 	Fill(release.Path(), kReleaseFiles);
 
@@ -442,12 +450,30 @@ TEST(Deploy, ADeployKeepsFilesItDidNotWrite)
 	TempDir destination;
 	TouchInWww(destination.Path(), L"my-readme.txt");
 
+	const std::filesystem::path stale =
+		destination.Path() / L"www" / L"gamefiles" / L"old-version.ddv";
+	{
+		std::filesystem::create_directories(stale.parent_path());
+		std::ofstream file(stale, std::ios::binary);
+		file << "STALE";
+	}
+
 	const auto report = Deploy(RuntimeSource{ release.Path() }, games, destination.Path(),
 		DeployPolicy::Overwrite);
 
 	ASSERT_TRUE(report);
-	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"my-readme.txt"))
-		<< "Overwrite means the names this deployment writes, and only those";
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
+
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"my-readme.txt"))
+		<< "Overwrite empties www before the first copy";
+	EXPECT_FALSE(Exists(stale))
+		<< "a file the required list does not hold must not survive an update";
+
+	// And the folder the user chose is still untouched by all of it
+	const std::vector<std::wstring> chosen = { L"www" };
+	EXPECT_EQ(Entries(destination.Path()), chosen);
+	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
+		kOddyseeFiles.size());
 }
 
 
