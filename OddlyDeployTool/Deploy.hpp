@@ -28,9 +28,10 @@ namespace OddlyDeployTool
 	};
 
 	// The two answers to an occupied www folder. Refuse stops
-	// before anything is written, Overwrite empties the folder
-	// first: from the moment the user agrees, www holds this
-	// deployment and nothing else
+	// before anything is written, Overwrite replaces the folder
+	// only once the new one is complete: from the moment the user
+	// agrees, www holds this deployment and nothing else, and it
+	// is never half of it
 	enum class DeployPolicy : uint8_t
 	{
 		Refuse,
@@ -39,8 +40,9 @@ namespace OddlyDeployTool
 
 	// In the order the checks run: nothing to deploy, then the
 	// destination, then the copies themselves, then the manifest
-	// that describes them. NoGameFiles comes first because it
-	// stops before anything touches the disk
+	// that describes them, then the swap that puts them in place.
+	// NoGameFiles comes first because it stops before anything
+	// touches the disk
 	enum class DeployError : uint8_t
 	{
 		NoGameFiles,
@@ -63,6 +65,15 @@ namespace OddlyDeployTool
 	// written to, so it can hold whatever they keep there, and only
 	// www is probed, created and filled
 	inline constexpr std::wstring_view kUploadFolder = L"www";
+
+	// The two folders a deployment passes through beside www. The
+	// staging folder is where everything is written first, so a copy
+	// that dies halfway leaves the www that was there exactly as it
+	// was, and the retired folder is the old www waiting out the
+	// swap: it is renamed away before the new one appears and it is
+	// never left behind, whatever happens after that
+	inline constexpr std::wstring_view kStagingFolder = L"www.tmp";
+	inline constexpr std::wstring_view kRetiredFolder = L"www.old";
 
 
 	inline std::expected<DestinationState, std::error_code> ProbeDestination(const std::filesystem::path& destination)
@@ -248,85 +259,25 @@ namespace OddlyDeployTool
 	// Everything reaching this point has already been validated: the
 	// runtime holds its nine files and every game in the list holds
 	// its complete set. Nothing here rechecks any of it, the function
-	// only copies what it was handed and counts what it wrote
-	inline std::expected<DeployReport, DeployError> Deploy(
+	// only copies what it was handed and counts what it wrote. It
+	// writes into the folder it is handed and never into www, which
+	// is what makes the swap below possible: a failure in here costs
+	// a staging folder and nothing the user had
+	inline std::expected<DeployReport, DeployError> FillFolder(
 		const RuntimeSource& runtime,
 		const std::vector<GameSource>& games,
-		const std::filesystem::path& destination,
-		DeployPolicy policy)
+		const std::filesystem::path& target)
 	{
-		// Nothing to deploy stops before anything touches the disk:
-		// the destination is not probed, not created, not even looked
-		// at. An empty vector is a tool that has nothing to offer
-		if (games.empty())
-			return std::unexpected(DeployError::NoGameFiles);
-
-		// Everything goes into the www folder and it is that folder
-		// alone which is judged and made. The folder the user chose
-		// is left alone, which is what lets it hold their own files
-		const std::filesystem::path upload = destination / kUploadFolder;
-
-		const std::expected<DestinationState, std::error_code> probe =
-			ProbeDestination(upload);
-
-		if (!probe)
-			return std::unexpected(DeployError::BadDestination);
-
-		switch (*probe)
-		{
-		case DestinationState::Missing:
-		{
-			std::error_code err;
-			std::filesystem::create_directories(upload, err);
-
-			if (err)
-				return std::unexpected(DeployError::BadDestination);
-
-			break;
-		}
-
-		case DestinationState::Empty:
-			break;
-
-		case DestinationState::Occupied:
-		{
-			if (policy == DeployPolicy::Refuse)
-				return std::unexpected(DeployError::DestinationTaken);
-
-			// The user agreed to an occupied folder, so that folder
-			// starts over before the first copy. What this really
-			// buys is the file the new list no longer holds: an
-			// update of the runtime alone would otherwise leave it
-			// in place, looking exactly like part of the deployment.
-			// A failure here stops the deploy with nothing written
-			std::error_code err;
-			std::filesystem::remove_all(upload, err);
-
-			if (err)
-				return std::unexpected(DeployError::BadDestination);
-
-			std::filesystem::create_directories(upload, err);
-
-			if (err)
-				return std::unexpected(DeployError::BadDestination);
-
-			break;
-		}
-
-		case DestinationState::NotADirectory:
-			return std::unexpected(DeployError::BadDestination);
-		}
-
 		DeployReport report{};
 
-		// The nine release files, always, always at the root of www
+		// The nine release files, always, always at the root
 		{
 			std::error_code err;
 
 			for (const std::wstring_view name : kReleaseFiles)
 			{
 				std::filesystem::copy_file(runtime.origin / name,
-					upload / name,
+					target / name,
 					std::filesystem::copy_options::overwrite_existing, err);
 
 				if (err)
@@ -353,7 +304,7 @@ namespace OddlyDeployTool
 				isOddysee ? std::span<const std::wstring_view>(kOddyseeFiles)
 				: std::span<const std::wstring_view>(kExoddusFiles);
 
-			const std::filesystem::path gameFolder = upload / folder;
+			const std::filesystem::path gameFolder = target / folder;
 
 			std::error_code err;
 			std::filesystem::create_directories(gameFolder, err);
@@ -376,13 +327,131 @@ namespace OddlyDeployTool
 			// the manifest is written after it, always, and it is
 			// the last thing this turn does
 			const std::expected<void, DeployError> listed =
-				WriteManifest(upload / manifest, gameFolder, list);
+				WriteManifest(target / manifest, gameFolder, list);
 
 			if (!listed)
 				return std::unexpected(listed.error());
 		}
 
 		return report;
+	}
+
+
+	// Everything goes into the staging folder first and www only ever
+	// receives a finished result by rename, so the www the user has
+	// is either the one they had before or this deployment whole.
+	// Nothing in between is ever shown to them
+	inline std::expected<DeployReport, DeployError> Deploy(
+		const RuntimeSource& runtime,
+		const std::vector<GameSource>& games,
+		const std::filesystem::path& destination,
+		DeployPolicy policy)
+	{
+		// Nothing to deploy stops before anything touches the disk:
+		// the destination is not probed, not created, not even looked
+		// at. An empty vector is a tool that has nothing to offer
+		if (games.empty())
+			return std::unexpected(DeployError::NoGameFiles);
+
+		// Everything goes into the www folder and it is that folder
+		// alone which is judged and made. The folder the user chose
+		// is left alone, which is what lets it hold their own files
+		const std::filesystem::path upload = destination / kUploadFolder;
+		const std::filesystem::path staging = destination / kStagingFolder;
+		const std::filesystem::path retired = destination / kRetiredFolder;
+
+		const std::expected<DestinationState, std::error_code> probe =
+			ProbeDestination(upload);
+
+		if (!probe)
+			return std::unexpected(DeployError::BadDestination);
+
+		// Refuse answers before anything is made: no staging folder,
+		// no removal, the www that is there stays as it is
+		if (*probe == DestinationState::Occupied && policy == DeployPolicy::Refuse)
+			return std::unexpected(DeployError::DestinationTaken);
+
+		if (*probe == DestinationState::NotADirectory)
+			return std::unexpected(DeployError::BadDestination);
+
+		// The staging folder starts empty, whatever a run that died
+		// left in it. Making it is also what makes the destination
+		// folder itself, when the user picked one they do not have
+		// yet
+		{
+			std::error_code err;
+			std::filesystem::remove_all(staging, err);
+
+			std::filesystem::create_directories(staging, err);
+
+			if (err)
+				return std::unexpected(DeployError::BadDestination);
+		}
+
+		const std::expected<DeployReport, DeployError> filled =
+			FillFolder(runtime, games, staging);
+
+		if (!filled)
+		{
+			// www was never opened, so the staging folder is the
+			// only thing this run wrote and it goes now
+			std::error_code err;
+			std::filesystem::remove_all(staging, err);
+
+			return std::unexpected(filled.error());
+		}
+
+		// The swap. The old www is moved aside first, so a failure
+		// on the next line puts it back rather than leaving the user
+		// with none at all. The staging folder is only ever renamed
+		// away, never emptied, so it cannot half arrive in www
+		const bool hadUpload = (*probe != DestinationState::Missing);
+
+		if (hadUpload)
+		{
+			// A retired folder from a run that died mid swap has no
+			// value left: the new www is the truth from here
+			std::error_code err;
+			std::filesystem::remove_all(retired, err);
+
+			std::filesystem::rename(upload, retired, err);
+
+			if (err)
+			{
+				std::filesystem::remove_all(staging, err);
+				return std::unexpected(DeployError::BadDestination);
+			}
+		}
+
+		{
+			std::error_code err;
+			std::filesystem::rename(staging, upload, err);
+
+			if (err)
+			{
+				// Put back exactly what was there before this run
+				if (hadUpload)
+				{
+					std::error_code back;
+					std::filesystem::rename(retired, upload, back);
+				}
+
+				std::filesystem::remove_all(staging, err);
+				return std::unexpected(DeployError::BadDestination);
+			}
+		}
+
+		if (hadUpload)
+		{
+			// The new www is in place, so the old one is only space.
+			// A failure here is not a failed deployment and is not
+			// reported as one: the next run retires it before the
+			// next swap
+			std::error_code err;
+			std::filesystem::remove_all(retired, err);
+		}
+
+		return *filled;
 	}
 
 

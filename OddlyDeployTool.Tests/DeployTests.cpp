@@ -477,6 +477,80 @@ TEST(Deploy, ADeployEmptiesAnOccupiedFolder)
 }
 
 
+TEST(Deploy, AFailingCopyKeepsTheOldWww)
+{
+	// The worst moment of a deployment is a copy that dies in the
+	// middle of it. The www the user had must still be there, whole
+	// and unchanged, and no half written folder may be left beside
+	// it for them to find
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	// A source that passed its check and broke afterwards. Deploy
+	// copies what it was handed and never judges it again, which is
+	// exactly what makes a failure this late possible at all
+	std::error_code broken;
+	std::filesystem::remove(game.Path() / L"begin.ddv", broken);
+	ASSERT_FALSE(broken) << "the fixture must be breakable";
+
+	TempDir destination;
+	TouchInWww(destination.Path(), L"my-readme.txt");
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Overwrite);
+
+	ASSERT_FALSE(report);
+	EXPECT_EQ(report.error(), DeployError::CopyFailed);
+
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"my-readme.txt"))
+		<< "a copy that fails must not cost the www that was there";
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"index.html"))
+		<< "and it must not be half replaced either";
+
+	// The staging folder went with the failure: the folder the user
+	// chose holds www and nothing else, before and after
+	const std::vector<std::wstring> chosen = { L"www" };
+	EXPECT_EQ(Entries(destination.Path()), chosen);
+}
+
+
+TEST(Deploy, AStagingLeftoverFromAnEarlierRunIsDiscarded)
+{
+	// A run that died between two lines leaves www.tmp behind. It
+	// holds no deployment anyone could use, so the next run starts
+	// from an empty staging folder rather than adding to it
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+	{
+		std::filesystem::create_directories(destination.Path() / L"www.tmp");
+		std::ofstream junk(destination.Path() / L"www.tmp" / L"junk.txt",
+			std::ios::binary);
+		junk << "half a deployment";
+	}
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"junk.txt"))
+		<< "the leftover never reaches www";
+
+	const std::vector<std::wstring> chosen = { L"www" };
+	EXPECT_EQ(Entries(destination.Path()), chosen)
+		<< "the staging folder was renamed away, not left standing";
+}
+
+
 TEST(Deploy, ADeployWritesNothingElse)
 {
 	TempDir release;
@@ -584,8 +658,9 @@ TEST(Deploy, IsImageReadsTheExtensionOnly)
 TEST(Deploy, ADeployFromAMissingImageFails)
 {
 	// The source is valid by type and the image behind it is gone.
-	// The runtime has already been written at that point, but not a
-	// single game file goes out
+	// Nothing reaches www at all: the runtime is written into the
+	// staging folder like everything else, and a failure there
+	// takes the staging folder with it
 	TempDir release;
 	Fill(release.Path(), kReleaseFiles);
 
@@ -603,9 +678,10 @@ TEST(Deploy, ADeployFromAMissingImageFails)
 	ASSERT_FALSE(report);
 	EXPECT_EQ(report.error(), DeployError::CopyFailed);
 
-	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
-	EXPECT_TRUE(Entries(destination.Path() / L"www" / L"gamefiles").empty())
-		<< "an image that will not open writes no game file at all";
+	EXPECT_FALSE(Exists(destination.Path() / L"www"))
+		<< "a deployment that failed writes nothing the user can see";
+	EXPECT_TRUE(Entries(destination.Path()).empty())
+		<< "not even the staging folder is left standing";
 }
 
 
