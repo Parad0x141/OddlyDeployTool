@@ -445,6 +445,34 @@ namespace
 	}
 
 
+	// The state of a game row, as a chip and not as a plain word:
+	// green with dark letters when the files are there, dark with
+	// muted letters when they are not. It is drawn rather than
+	// styled, because a button would answer the mouse and this
+	// answers nothing
+	void DrawStateChip(bool found)
+	{
+		const char* text = found ? "found" : "not found";
+
+		const ImVec2 at = ImGui::GetCursorScreenPos();
+		const ImVec2 size = ImGui::CalcTextSize(text);
+		const ImVec2 padding(10.0f, 2.0f);
+
+		const ImVec2 end(at.x + size.x + padding.x * 2.0f,
+			at.y + size.y + padding.y * 2.0f);
+
+		ImDrawList* draw = ImGui::GetWindowDrawList();
+
+		draw->AddRectFilled(at, end,
+			ImGui::GetColorU32(found ? Palette::Green : Palette::Glass), 5.0f);
+
+		draw->AddText(ImVec2(at.x + padding.x, at.y + padding.y),
+			ImGui::GetColorU32(found ? Palette::Background0 : Palette::Muted), text);
+
+		ImGui::Dummy(ImVec2(end.x - at.x, end.y - at.y));
+	}
+
+
 	// The second zone: one row per game, the discovery first and the
 	// pick over it. The buttons never clear a pick on their own, a
 	// pick is only replaced by another pick or by the clear button
@@ -454,10 +482,14 @@ namespace
 
 		const GameSource* source = Effective(row);
 
+		// The name of the game and the state of its files, at a
+		// bigger size than the rows below them: this is the line
+		// the eye lands on, and it was reading like any other one
+		ImGui::SetWindowFontScale(1.2f);
 		ImGui::TextUnformatted(ToUtf8(GameLabel(row.kind)).c_str());
 		ImGui::SameLine();
-		ImGui::TextColored(source != nullptr ? Palette::Green : Palette::Muted,
-			source != nullptr ? "found" : "not found");
+		DrawStateChip(source != nullptr);
+		ImGui::SetWindowFontScale(1.0f);
 
 		if (source != nullptr)
 		{
