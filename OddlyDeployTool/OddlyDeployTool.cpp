@@ -423,7 +423,7 @@ namespace
 		// where it is, the report keeps what it said, and nothing
 		// new is put on the line. The game rows have always worked
 		// this way, and the release row has to as well
-		if (ImGui::Button("Select release folder"))
+		if (ImGui::Button("Select runtime folder"))
 		{
 			const std::filesystem::path picked =
 				PickFolder(owner, L"Select the release folder");
