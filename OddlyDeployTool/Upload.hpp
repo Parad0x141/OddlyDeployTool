@@ -52,14 +52,21 @@ namespace OddlyDeployTool
 	};
 
 
-	// The three things a server can be reached with. The port
-	// comes with the protocol unless the settings name one
+	// The three things a server can be reached with
 	enum class UploadProtocol : uint8_t
 	{
 		Ftp,   // plain, port 21
 		Ftps,  // the same, with TLS on top, port 21
 		Sftp,  // over SSH, port 22
 	};
+
+
+	// The port that comes with each of the three, so the field of
+	// the interface can follow a change of protocol on its own
+	constexpr std::uint16_t DefaultPort(UploadProtocol protocol)
+	{
+		return (protocol == UploadProtocol::Sftp) ? 22 : 21;
+	}
 
 
 	// Where the folder goes, and who is allowed to put it there.
@@ -69,7 +76,7 @@ namespace OddlyDeployTool
 	{
 		UploadProtocol protocol = UploadProtocol::Ftp;
 		std::wstring host;
-		std::uint16_t port = 0;   // 0 is the port of the protocol
+		std::uint16_t port = DefaultPort(UploadProtocol::Ftp);
 		std::wstring user;
 		std::wstring password;
 

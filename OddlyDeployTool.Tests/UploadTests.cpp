@@ -163,7 +163,14 @@ TEST(Upload, BuildUrlTellsTheProtocolAndEscapesThePath)
 	UploadSettings settings;
 	settings.host = L"ftp.example.com";
 
-	// The plain one, and the port stays with the protocol
+	// The port of the protocol is 21 or 22 and nothing else, which
+	// is what the field of the interface shows
+	EXPECT_EQ(DefaultPort(UploadProtocol::Ftp), 21);
+	EXPECT_EQ(DefaultPort(UploadProtocol::Ftps), 21);
+	EXPECT_EQ(DefaultPort(UploadProtocol::Sftp), 22);
+
+	// A port of zero leaves the choice to curl
+	settings.port = 0;
 	EXPECT_EQ(BuildUrl(settings, L"/www/index.html"),
 		"ftp://ftp.example.com/www/index.html");
 

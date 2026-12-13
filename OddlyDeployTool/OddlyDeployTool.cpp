@@ -799,14 +799,18 @@ namespace
 		int protocol = static_cast<int>(state.server.protocol);
 
 		if (ImGui::Combo("Protocol", &protocol, protocols, 3))
+		{
 			state.server.protocol = static_cast<UploadProtocol>(protocol);
+
+			// The port comes with the protocol, so it follows
+			state.server.port = DefaultPort(state.server.protocol);
+		}
 
 		InputWide("Host", state.server.host);
 
 		int port = state.server.port;
 
-		if (ImGui::InputInt("Port (0 = default)", &port) &&
-			port >= 0 && port <= 65535)
+		if (ImGui::InputInt("Port", &port) && port >= 0 && port <= 65535)
 			state.server.port = static_cast<std::uint16_t>(port);
 
 		InputWide("User", state.server.user);
