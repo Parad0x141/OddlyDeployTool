@@ -1,0 +1,58 @@
+# The tool builds and its tests run on every push and every pull
+# request, on the same toolset the project is written for.
+#
+# Nothing here ever holds a game: the repository has no game file
+# and the runner gets none, so the two tests that want a real image
+# skip themselves and the other ones say everything they can. That
+# is the same rule the repository lives by.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+
+  build-and-test:
+
+    runs-on: windows-latest
+
+    steps:
+
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # vcpkg is already on the runner, and the two projects ask it
+      # for gtest and imgui through their manifests. The paths it
+      # uses are written down first, so the cache below is the one
+      # it really reads and writes
+      - name: Point the build at the runner's vcpkg
+        shell: pwsh
+        run: |
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_DEFAULT_BINARY_CACHE=$PWD\vcpkg-binary-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory -Force -Path "$PWD\vcpkg-binary-cache" | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" integrate install
+
+      - name: Cache what vcpkg has already built
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-binary-cache
+          key: ${{ runner.os }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+
+      - name: Build
+        shell: pwsh
+        run: msbuild OddlyDeployTool.slnx /t:Rebuild /p:Configuration=Debug /p:Platform=x64 /v:minimal /nologo
+
+      - name: Test
+        shell: pwsh
+        run: |
+          & "OddlyDeployTool.Tests\x64\Debug\OddlyDeployTool.Tests.exe" --gtest_brief=1
+          exit $LASTEXITCODE
