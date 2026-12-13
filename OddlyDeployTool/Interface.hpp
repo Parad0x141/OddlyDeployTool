@@ -13,8 +13,6 @@
 #define NOMINMAX
 #endif
 
-#include <windows.h> // WideCharToMultiByte, the encoding boundary
-
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -23,6 +21,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Encoding.hpp"    // ToUtf8, which every string crosses
 #include "FileChecker.hpp" // GameSource, MissingFiles, the validations
 
 namespace OddlyDeployTool
@@ -162,30 +161,6 @@ namespace OddlyDeployTool
 		}
 
 		return text;
-	}
-
-
-	// ImGui reads UTF8 and this codebase writes wide, so every
-	// string crosses here and nothing else in the tool knows the
-	// encoding exists. A string that cannot be converted comes back
-	// empty rather than half converted
-	inline std::string ToUtf8(std::wstring_view text)
-	{
-		if (text.empty())
-			return {};
-
-		const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
-			static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-
-		if (needed <= 0)
-			return {};
-
-		std::string utf8(static_cast<std::size_t>(needed), '\0');
-
-		WideCharToMultiByte(CP_UTF8, 0, text.data(),
-			static_cast<int>(text.size()), utf8.data(), needed, nullptr, nullptr);
-
-		return utf8;
 	}
 
 } // namespace OddlyDeployTool

@@ -270,6 +270,7 @@ namespace
 		case DeployError::DestinationTaken: return L"The www folder already contains files.";
 		case DeployError::BadDestination:   return L"The destination could not be used.";
 		case DeployError::CopyFailed:       return L"A file could not be copied.";
+		case DeployError::ManifestFailed:   return L"The manifest could not be written.";
 		}
 
 		return L"The deployment failed.";
@@ -496,10 +497,10 @@ namespace
 		// for: it goes back to the normal size on the next line, so
 		// nothing else in the window is scaled twice
 		ImGui::SetWindowFontScale(1.7f);
-		ImGui::TextColored(Palette::Amber, "ODDLY DEPLOY TOOL");
+		ImGui::TextColored(Palette::Amber, "Oddly Deployment tool");
 		ImGui::SetWindowFontScale(1.0f);
 
-		ImGui::TextColored(Palette::Muted, "Your files, your server.");
+		ImGui::TextColored(Palette::Muted, "'It ain't my fault ! It's that Abe guy !'");
 		ImGui::Spacing();
 
 		DrawRelease(state, owner);
@@ -559,7 +560,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	// on: big enough that the zones do not crowd each other once
 	// the style has scaled them up
 	HWND window = CreateWindowW(windowClass.lpszClassName,
-		L"Oddly Deploy Tool", WS_OVERLAPPEDWINDOW, 100, 100, 1200, 840,
+		L"ODT v0.2", WS_OVERLAPPEDWINDOW, 100, 100, 1200, 840,
 		nullptr, nullptr, instance, nullptr);
 
 	Renderer renderer;
@@ -568,7 +569,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	{
 		MessageBoxW(nullptr,
 			L"The window or the graphics device could not be created.",
-			L"Oddly Deploy Tool", MB_OK | MB_ICONERROR);
+			L"ODT v0.2", MB_OK | MB_ICONERROR);
 
 		if (window != nullptr)
 			DestroyWindow(window);

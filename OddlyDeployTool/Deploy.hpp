@@ -12,6 +12,7 @@
 
 #include "FileChecker.hpp"  // GameSource and RuntimeSource, the validated inputs
 #include "ISOReader.hpp"    // ISOReader, for a source that came in as an image
+#include "Manifest.hpp"     // BuildManifest, the file the page fetches
 #include "RequiredFiles.hpp" // The three lists: release, Oddysee, Exoddus
 
 
@@ -33,14 +34,16 @@ namespace OddlyDeployTool
 	};
 
 	// In the order the checks run: nothing to deploy, then the
-	// destination, then the copies themselves. NoGameFiles comes
-	// first because it stops before anything touches the disk
+	// destination, then the copies themselves, then the manifest
+	// that describes them. NoGameFiles comes first because it
+	// stops before anything touches the disk
 	enum class DeployError : uint8_t
 	{
 		NoGameFiles,
 		DestinationTaken,
 		BadDestination,
-		CopyFailed
+		CopyFailed,
+		ManifestFailed
 	};
 
 
@@ -167,6 +170,77 @@ namespace OddlyDeployTool
 	}
 
 
+	// One chosen game written out of a folder, with the same face
+	// as CopyFromImage: the required list, a target folder, a count
+	// of what went in, or the first thing that went wrong. Two
+	// transports, one shape, which is what lets the loop below have
+	// no continue in it and therefore nothing to forget after it
+	inline std::expected<std::size_t, DeployError> CopyFromFolder(
+		const GameSource& game,
+		const std::span<const std::wstring_view>& list,
+		const std::filesystem::path& target)
+	{
+		std::size_t written = 0;
+		std::error_code err;
+
+		for (const std::wstring_view name : list)
+		{
+			std::filesystem::copy_file(game.origin / name, target / name,
+				std::filesystem::copy_options::overwrite_existing, err);
+
+			if (err)
+				return std::unexpected(DeployError::CopyFailed);
+
+			++written;
+		}
+
+		return written;
+	}
+
+
+	// The manifest of the folder that was just filled. The sizes are
+	// read back from the copies on disk rather than taken from the
+	// transport that wrote them, because the folder is the only
+	// thing the page will ever download and the two must agree. The
+	// base is the folder's own name with a trailing slash, so the
+	// path the page builds cannot drift from the folder beside it
+	inline std::expected<void, DeployError> WriteManifest(
+		const std::filesystem::path& target,
+		const std::filesystem::path& gameFolder,
+		const std::span<const std::wstring_view>& list)
+	{
+		std::vector<ManifestEntry> entries;
+		entries.reserve(list.size());
+
+		for (const std::wstring_view name : list)
+		{
+			std::error_code err;
+			const std::uintmax_t bytes =
+				std::filesystem::file_size(gameFolder / name, err);
+
+			if (err)
+				return std::unexpected(DeployError::ManifestFailed);
+
+			entries.push_back({ name, static_cast<std::uint64_t>(bytes) });
+		}
+
+		const std::string json = BuildManifest(
+			ToUtf8(gameFolder.filename().wstring()) + "/", entries);
+
+		std::ofstream out(target, std::ios::binary);
+		out.write(json.data(), static_cast<std::streamsize>(json.size()));
+		out.close();
+
+		// Checked after the close, not after the write: a buffer
+		// that fails to reach the disk only says so when it is
+		// emptied, and a manifest nobody can read is a broken page
+		if (!out)
+			return std::unexpected(DeployError::ManifestFailed);
+
+		return {};
+	}
+
+
 	// Everything reaching this point has already been validated: the
 	// runtime holds its nine files and every game in the list holds
 	// its complete set. Nothing here rechecks any of it, the function
@@ -240,13 +314,17 @@ namespace OddlyDeployTool
 		}
 
 		// One turn per chosen game: one turn when the user picked a
-		// single game, two when they picked both. The folder and the
-		// list both come from the kind, and the list is the required
-		// one rather than what the scan happened to see
+		// single game, two when they picked both. The folder, the
+		// manifest and the list all come from the kind, and the list
+		// is the required one rather than what the scan happened to
+		// see. Nothing in this body can be skipped: the copy runs,
+		// then the manifest that describes it
 		for (const GameSource& game : games)
 		{
 			const bool isOddysee = (game.kind == GameKind::Oddysee);
 			const std::wstring_view folder = isOddysee ? L"gamefiles" : L"gamefiles-ae";
+			const std::wstring_view manifest =
+				isOddysee ? kOddyseeManifest : kExoddusManifest;
 
 			const std::span<const std::wstring_view> list =
 				isOddysee ? std::span<const std::wstring_view>(kOddyseeFiles)
@@ -262,27 +340,23 @@ namespace OddlyDeployTool
 
 			// Two transports, one result: the required names ending up
 			// in gameFolder. Which one runs is decided by the origin alone
-			if (IsImage(game.origin))
-			{
-				const auto written = CopyFromImage(game, list, gameFolder);
+			const auto written = IsImage(game.origin)
+				? CopyFromImage(game, list, gameFolder)
+				: CopyFromFolder(game, list, gameFolder);
 
-				if (!written)
-					return std::unexpected(written.error());
+			if (!written)
+				return std::unexpected(written.error());
 
-				report.filesCopied += *written;
-				continue;
-			}
+			report.filesCopied += *written;
 
-			for (const std::wstring_view name : list)
-			{
-				std::filesystem::copy_file(game.origin / name, gameFolder / name,
-					std::filesystem::copy_options::overwrite_existing, err);
+			// The copy is done, so the folder on disk is the truth:
+			// the manifest is written after it, always, and it is
+			// the last thing this turn does
+			const std::expected<void, DeployError> listed =
+				WriteManifest(upload / manifest, gameFolder, list);
 
-				if (err)
-					return std::unexpected(DeployError::CopyFailed);
-
-				report.filesCopied += 1;
-			}
+			if (!listed)
+				return std::unexpected(listed.error());
 		}
 
 		return report;

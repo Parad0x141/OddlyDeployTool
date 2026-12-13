@@ -392,6 +392,11 @@ TEST(Deploy, ADeployWritesBothGamesWhenGivenBoth)
 	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles"));
 	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles-ae"));
 
+	// One manifest per deployed game, each beside the page that
+	// fetches it and describing only its own folder
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"manifest.json"));
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"manifest-ae.json"));
+
 	// Each folder holds its own game and nothing of the other
 	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
 		kOddyseeFiles.size());
@@ -461,13 +466,13 @@ TEST(Deploy, ADeployWritesNothingElse)
 		DeployPolicy::Refuse);
 	ASSERT_TRUE(report);
 
-	// The nine release files and the one game folder, nothing more.
-	// The manifests come in the next morceau, so their absence here
-	// is part of what this test pins down
+	// The nine release files, the one game folder and the manifest
+	// that describes it, nothing more
 	std::vector<std::wstring> expected;
 	for (const auto& name : kReleaseFiles)
 		expected.push_back(std::wstring(name));
 	expected.push_back(L"gamefiles");
+	expected.push_back(L"manifest.json");
 	std::sort(expected.begin(), expected.end());
 
 	EXPECT_EQ(Entries(destination.Path() / L"www"), expected);
@@ -476,6 +481,64 @@ TEST(Deploy, ADeployWritesNothingElse)
 	// else: the deployment lives in www and nowhere outside it
 	const std::vector<std::wstring> chosen = { L"www" };
 	EXPECT_EQ(Entries(destination.Path()), chosen);
+}
+
+
+TEST(Deploy, TheManifestCountsWhatWasCopied)
+{
+	// The page builds its progress bar out of count and totalSize
+	// and refuses any download whose size disagrees with the file,
+	// so the manifest is checked against what landed on disk rather
+	// than against the list it was built from
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+
+	const std::string json =
+		ReadAll(destination.Path() / L"www" / L"manifest.json");
+
+	// Every fixture file holds the five bytes of kFresh, and there
+	// are exactly one hundred and twenty five of them
+	EXPECT_NE(json.find("\"base\": \"gamefiles/\""), std::string::npos);
+	EXPECT_NE(json.find("\"count\": 125"), std::string::npos);
+	EXPECT_NE(json.find("\"totalSize\": 625"), std::string::npos);
+	EXPECT_NE(json.find("\"name\": \"begin.ddv\""), std::string::npos);
+}
+
+
+TEST(Deploy, ADeployWritesTheManifestOfTheDeployedGameOnly)
+{
+	// A game that was not deployed gets no manifest: app.js reads a
+	// missing one as "this server holds no game files for me", which
+	// is the truth, while an empty one would answer count 0 against
+	// a cache of 0 and tell the page everything is already there
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	std::vector<GameSource> games;
+	AddGame(game.Path(), GameKind::Oddysee, games);
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"manifest.json"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"manifest-ae.json"))
+		<< "the other game was not deployed, its page must keep "
+		   "saying the server holds nothing for it";
 }
 
 
@@ -557,6 +620,11 @@ TEST(Deploy, ADeployWritesAnImageIntoTheGameFolder)
 
 	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
 		kOddyseeFiles.size());
+
+	// The image transport writes the same manifest as the folder
+	// transport, since the sizes come from the copies and not from
+	// where the copies came from
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"manifest.json"));
 
 	// The image carries its own installer and launcher. They are in
 	// the source, they are not in the required list, and they stay
