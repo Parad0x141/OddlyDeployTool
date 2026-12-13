@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -57,6 +58,17 @@ namespace OddlyDeployTool
 	struct DeployReport
 	{
 		std::size_t filesCopied = 0;
+	};
+
+
+	// What a running deployment reports while it works, so the
+	// window can draw a bar instead of looking stuck. The copies
+	// run on their own thread, so both fields are atomics: the
+	// worker writes them, the frame only ever reads them
+	struct DeployProgress
+	{
+		std::atomic<std::uintmax_t> bytesDone{ 0 };
+		std::atomic<std::uintmax_t> bytesTotal{ 0 };
 	};
 
 
@@ -139,7 +151,8 @@ namespace OddlyDeployTool
 	inline std::expected<std::size_t, DeployError> CopyFromImage(
 		const GameSource& game,
 		const std::span<const std::wstring_view>& list,
-		const std::filesystem::path& target)
+		const std::filesystem::path& target,
+		DeployProgress* progress)
 	{
 		ISOReader reader(game.origin);
 
@@ -176,6 +189,11 @@ namespace OddlyDeployTool
 			if (!read || !out)
 				return std::unexpected(DeployError::CopyFailed);
 
+			// The directory already said how big the entry is, so
+			// the bar moves without asking the disk anything
+			if (progress != nullptr)
+				progress->bytesDone += it->record.size;
+
 			++written;
 		}
 
@@ -191,7 +209,8 @@ namespace OddlyDeployTool
 	inline std::expected<std::size_t, DeployError> CopyFromFolder(
 		const GameSource& game,
 		const std::span<const std::wstring_view>& list,
-		const std::filesystem::path& target)
+		const std::filesystem::path& target,
+		DeployProgress* progress)
 	{
 		std::size_t written = 0;
 		std::error_code err;
@@ -203,6 +222,19 @@ namespace OddlyDeployTool
 
 			if (err)
 				return std::unexpected(DeployError::CopyFailed);
+
+			// The size of the file that just landed. A size that
+			// cannot be read is not a failed deployment, it is only
+			// a bar that does not move for this one file
+			if (progress != nullptr)
+			{
+				std::error_code sizeErr;
+				const std::uintmax_t bytes =
+					std::filesystem::file_size(target / name, sizeErr);
+
+				if (!sizeErr)
+					progress->bytesDone += bytes;
+			}
 
 			++written;
 		}
@@ -347,7 +379,8 @@ namespace OddlyDeployTool
 	inline std::expected<DeployReport, DeployError> FillFolder(
 		const RuntimeSource& runtime,
 		const std::vector<GameSource>& games,
-		const std::filesystem::path& target)
+		const std::filesystem::path& target,
+		DeployProgress* progress)
 	{
 		DeployReport report{};
 
@@ -363,6 +396,19 @@ namespace OddlyDeployTool
 
 				if (err)
 					return std::unexpected(DeployError::CopyFailed);
+
+				// Same as the transports below: the bar follows the
+				// bytes on disk, and a size it cannot read only
+				// costs it one step
+				if (progress != nullptr)
+				{
+					std::error_code sizeErr;
+					const std::uintmax_t bytes =
+						std::filesystem::file_size(target / name, sizeErr);
+
+					if (!sizeErr)
+						progress->bytesDone += bytes;
+				}
 
 				report.filesCopied += 1;
 			}
@@ -396,8 +442,8 @@ namespace OddlyDeployTool
 			// Two transports, one result: the required names ending up
 			// in gameFolder. Which one runs is decided by the origin alone
 			const auto written = IsImage(game.origin)
-				? CopyFromImage(game, list, gameFolder)
-				: CopyFromFolder(game, list, gameFolder);
+				? CopyFromImage(game, list, gameFolder, progress)
+				: CopyFromFolder(game, list, gameFolder, progress);
 
 			if (!written)
 				return std::unexpected(written.error());
@@ -426,7 +472,8 @@ namespace OddlyDeployTool
 		const RuntimeSource& runtime,
 		const std::vector<GameSource>& games,
 		const std::filesystem::path& destination,
-		DeployPolicy policy)
+		DeployPolicy policy,
+		DeployProgress* progress = nullptr)
 	{
 		// Nothing to deploy stops before anything touches the disk:
 		// the destination is not probed, not created, not even looked
@@ -455,6 +502,18 @@ namespace OddlyDeployTool
 		if (*probe == DestinationState::NotADirectory)
 			return std::unexpected(DeployError::BadDestination);
 
+		// What the copies are about to ask the drive for, measured
+		// once and used twice: the bar needs a denominator from its
+		// first frame, and the check further down needs the same
+		// number rather than one of its own
+		const std::uintmax_t needed = DeploymentSize(runtime, games);
+
+		if (progress != nullptr)
+		{
+			progress->bytesDone = 0;
+			progress->bytesTotal = needed;
+		}
+
 		// The staging folder starts empty, whatever a run that died
 		// left in it. Making it is also what makes the destination
 		// folder itself, when the user picked one they do not have
@@ -478,7 +537,7 @@ namespace OddlyDeployTool
 			const std::filesystem::space_info space =
 				std::filesystem::space(staging, spaceErr);
 
-			if (!spaceErr && space.available < DeploymentSize(runtime, games))
+			if (!spaceErr && space.available < needed)
 			{
 				std::error_code err;
 				std::filesystem::remove_all(staging, err);
@@ -488,7 +547,7 @@ namespace OddlyDeployTool
 		}
 
 		const std::expected<DeployReport, DeployError> filled =
-			FillFolder(runtime, games, staging);
+			FillFolder(runtime, games, staging, progress);
 
 		if (!filled)
 		{

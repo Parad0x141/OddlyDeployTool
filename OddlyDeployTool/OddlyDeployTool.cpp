@@ -15,9 +15,11 @@
 #include <objbase.h>   // CoInitializeEx, the pickers are COM objects
 #include <shobjidl.h>  // IFileOpenDialog, the folder and image pickers
 
+#include <atomic>       // the flag the worker raises when it is done
 #include <cmath>        // std::ceil, the window height is a float
 #include <filesystem>
 #include <string>
+#include <thread>       // the copies run off the main thread
 #include <unordered_set>
 #include <vector>
 
@@ -51,6 +53,34 @@ namespace
 	// is up, which also keeps ImGui out of the messages the window
 	// receives while it is being created
 	Renderer* g_renderer = nullptr;
+
+	// The deploy runs on its own thread: six hundred megabytes take
+	// long enough that a window which stops painting looks like it
+	// has crashed. The worker writes its progress as it goes and
+	// its answer when it is done; the frame reads the progress
+	// every frame and the answer once, on the flag that says it is
+	// there. The three live here rather than in the WindowState
+	// because that struct is plain data a test builds without a
+	// window, a thread or an atom in it
+	DeployProgress g_progress;
+	std::thread g_deployThread;
+	std::atomic<bool> g_deployFinished{ true };
+
+
+	// What the worker hands over. The message is written by the
+	// worker with the very runtime, games and destination the run
+	// was given, so a row changed while the copies were going can
+	// never change what the line says
+	struct DeployOutcome
+	{
+		// A refusal that becomes a question instead of a line
+		bool askOverwrite = false;
+
+		std::wstring status;
+		bool statusIsError = false;
+	};
+
+	DeployOutcome g_outcome;
 
 	LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
 		WPARAM wParam, LPARAM lParam)
@@ -322,40 +352,64 @@ namespace
 	// The deploy button, and the only place that writes to disk.
 	// Refuse runs first so an occupied destination stops before a
 	// single file is written, and the refusal is the one outcome
-	// that becomes a question instead of a message
+	// that becomes a question instead of a message.
+	//
+	// The copies run on a thread of their own: six hundred
+	// megabytes take long enough that a window which stops
+	// painting looks like it has crashed, and the bar can only
+	// move if the frame keeps running
 	void RunDeploy(WindowState& state, DeployPolicy policy)
 	{
-		const std::vector<GameSource> games = ChosenGames(state.games);
-		const auto report = Deploy(RuntimeSource{ state.releaseFolder },
-			games, state.destination, policy);
-
-		if (!report)
-		{
-			if (report.error() == DeployError::DestinationTaken)
-			{
-				state.confirmOverwrite = true;
-				return;
-			}
-
-			// The one error that comes with numbers the user needs
-			// to read, so it is written here rather than described
-			// by name alone
-			if (report.error() == DeployError::NotEnoughSpace)
-			{
-				state.status = DescribeNoRoom(state.destination,
-					RuntimeSource{ state.releaseFolder }, games);
-				state.statusIsError = true;
-				return;
-			}
-
-			state.status = DescribeError(report.error());
-			state.statusIsError = true;
+		// A second click while the first run is still going would
+		// put a second writer on the same folder
+		if (state.deploying)
 			return;
-		}
 
-		state.status = L"Deployed " + std::to_wstring(report->filesCopied) +
-			L" files to " + (state.destination / kUploadFolder).wstring();
-		state.statusIsError = false;
+		// Everything the worker needs is copied out of the state
+		// here: a row the user clears while the copies are going
+		// changes nothing about a run that has already started
+		const RuntimeSource runtime{ state.releaseFolder };
+		std::vector<GameSource> games = ChosenGames(state.games);
+		const std::filesystem::path destination = state.destination;
+
+		state.deploying = true;
+		g_deployFinished.store(false, std::memory_order_relaxed);
+
+		g_deployThread = std::thread(
+			[runtime, games = std::move(games), destination, policy]()
+			{
+				DeployOutcome outcome;
+
+				const auto report =
+					Deploy(runtime, games, destination, policy, &g_progress);
+
+				if (report)
+				{
+					outcome.status = L"Deployed " +
+						std::to_wstring(report->filesCopied) +
+						L" files to " + (destination / kUploadFolder).wstring();
+				}
+				else if (report.error() == DeployError::DestinationTaken)
+				{
+					outcome.askOverwrite = true;
+				}
+				else if (report.error() == DeployError::NotEnoughSpace)
+				{
+					outcome.status = DescribeNoRoom(destination, runtime, games);
+					outcome.statusIsError = true;
+				}
+				else
+				{
+					outcome.status = DescribeError(report.error());
+					outcome.statusIsError = true;
+				}
+
+				g_outcome = std::move(outcome);
+
+				// Last, and with a release: everything the frame is
+				// about to read is in place before it is told so
+				g_deployFinished.store(true, std::memory_order_release);
+			});
 	}
 
 
@@ -474,7 +528,8 @@ namespace
 
 
 	// The fourth zone: the one button that writes, disabled until
-	// there is something to write and somewhere to write it to
+	// there is something to write, somewhere to write it to, and
+	// no run of its own still going
 	void DrawDeploy(WindowState& state)
 	{
 		const bool ready = state.releaseReady &&
@@ -485,7 +540,7 @@ namespace
 		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Palette::PrimaryHovered);
 		ImGui::PushStyleColor(ImGuiCol_ButtonActive, Palette::PrimaryActive);
 
-		ImGui::BeginDisabled(!ready);
+		ImGui::BeginDisabled(!ready || state.deploying);
 
 		if (ImGui::Button("Deploy", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
 			RunDeploy(state, DeployPolicy::Refuse);
@@ -495,14 +550,36 @@ namespace
 	}
 
 
-	// The fifth zone, and the question the fourth one can raise: an
+	// The fifth zone: the question the fourth one can raise, the
+	// bar while the copies run, and the line they end with. An
 	// occupied destination is asked about before anything is
 	// written, and the only two answers offered are the ones that
 	// were decided on. Cancel closes it, Overwrite runs the deploy
-	// again with the permission to replace the folder once the copy
-	// is done
+	// again with the permission to replace the folder once the
+	// copy is done
 	void DrawStatus(WindowState& state)
 	{
+		// A run that finished hands its answer over exactly once,
+		// and the frame that sees the flag go up is the one that
+		// puts it on screen. The worker is joined here, never
+		// anywhere else: a thread that is finished is still a
+		// thread until somebody has taken it back
+		if (state.deploying && g_deployFinished.load(std::memory_order_acquire))
+		{
+			g_deployThread.join();
+			state.deploying = false;
+
+			if (g_outcome.askOverwrite)
+			{
+				state.confirmOverwrite = true;
+			}
+			else
+			{
+				state.status = std::move(g_outcome.status);
+				state.statusIsError = g_outcome.statusIsError;
+			}
+		}
+
 		if (state.confirmOverwrite)
 		{
 			ImGui::OpenPopup("The www folder is not empty");
@@ -536,9 +613,28 @@ namespace
 			ImGui::EndPopup();
 		}
 
-		if (!state.status.empty())
+		// The bar while the copies run, the line when they are
+		// over: the two never show together, because the line is
+		// an answer and there is none while there is still work
+		if (state.deploying)
+		{
+			const std::uintmax_t done =
+				g_progress.bytesDone.load(std::memory_order_relaxed);
+			const std::uintmax_t total =
+				g_progress.bytesTotal.load(std::memory_order_relaxed);
+
+			const double fraction = (total > 0)
+				? static_cast<double>(done) / static_cast<double>(total)
+				: 0.0;
+
+			ImGui::ProgressBar(static_cast<float>(fraction),
+				ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+		}
+		else if (!state.status.empty())
+		{
 			ImGui::TextColored(state.statusIsError ? Palette::Red : Palette::Green,
 				"%s", ToUtf8(state.status).c_str());
+		}
 	}
 
 
@@ -612,15 +708,18 @@ namespace
 		DrawDeploy(state);
 		ImGui::Spacing();
 
-		// Measured here and not after the status zone: the modal
-		// that zone can open is a window of its own, and the
-		// cursor would then be reading that one's coordinates
-		// rather than this window's. The bottom padding of the
-		// window is the rest of the height it needs
+		DrawStatus(state);
+
+		// Measured after the status zone: the line and the bar
+		// belong to this window as much as the zones above them,
+		// and a row that only appears later, a refusal or the end
+		// of a run, has to be counted as well. The modal that zone
+		// opens is a window of its own: BeginPopupModal pushes it
+		// and EndPopup comes back to this one, so the cursor read
+		// here is this window's either way. The bottom padding of
+		// the window is the rest of the height it needs
 		const float needed = ImGui::GetCursorPosY() +
 			ImGui::GetStyle().WindowPadding.y;
-
-		DrawStatus(state);
 
 		ImGui::End();
 
@@ -736,7 +835,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	}
 
 	// The window is already destroyed by now, WM_DESTROY is what
-	// ended the loop. Only the class and the renderer are left
+	// ended the loop. Only the class and the renderer are left.
+	//
+	// A run that is still going is waited for rather than left
+	// behind: the worker only knows the folders it was handed, so
+	// it finishes on its own, and a thread left joinable when main
+	// returns is a crash
+	if (g_deployThread.joinable())
+		g_deployThread.join();
+
 	g_renderer = nullptr;
 	renderer.Shutdown();
 	UnregisterClassW(windowClass.lpszClassName, instance);

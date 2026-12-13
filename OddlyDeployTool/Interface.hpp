@@ -67,6 +67,10 @@ namespace OddlyDeployTool
 		// Where the deployment goes
 		std::filesystem::path destination;
 
+		// Set while the copies are running on their own thread,
+		// which is what keeps the window painting and the bar moving
+		bool deploying = false;
+
 		// Set when the first pass came back refused, which is what
 		// puts the question on screen. The button consumes it in the
 		// same frame it appears in, so a dismissed question stays

@@ -588,6 +588,37 @@ TEST(Deploy, DeploymentSizeCountsWhatTheSourcesHold)
 }
 
 
+TEST(Deploy, TheProgressFillsUpWithTheDeployment)
+{
+	// The bar is only worth drawing when its two numbers end up
+	// equal: the total is what the sources were measured at, and
+	// the count is the bytes that reached the folder
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir oddysee;
+	TempDir exoddus;
+	std::vector<GameSource> games;
+	AddGame(oddysee.Path(), GameKind::Oddysee, games);
+	AddGame(exoddus.Path(), GameKind::Exoddus, games);
+
+	TempDir destination;
+
+	DeployProgress progress;
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse, &progress);
+
+	ASSERT_TRUE(report);
+
+	EXPECT_EQ(progress.bytesTotal.load(),
+		DeploymentSize(RuntimeSource{ release.Path() }, games))
+		<< "the denominator is the size of everything asked for";
+
+	EXPECT_EQ(progress.bytesDone.load(), progress.bytesTotal.load())
+		<< "the bar arrives at the end, and not part way";
+}
+
+
 TEST(Deploy, ADeployWritesNothingElse)
 {
 	TempDir release;
