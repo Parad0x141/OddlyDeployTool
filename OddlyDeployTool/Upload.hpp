@@ -1,4 +1,4 @@
-// Upload.hpp : what leaves for a FTP server.
+// Upload.hpp : what leaves for a server.
 //
 // The deployment writes a www folder and this file pushes it
 // somewhere, nothing more. It reads the folder as it is, so the
@@ -6,8 +6,9 @@
 // folder, and it knows nothing about a window: the interface
 // calls it from a thread and reads the progress while it works.
 //
-// wininet is in Windows and needs no dependency, which is why the
-// line that links it travels here rather than in the project.
+// curl does the talking, which is what gives the tool its three
+// protocols. The folders of the server are made on the way, since
+// curl knows how to do that for FTP and SFTP both.
 
 #pragma once
 
@@ -20,31 +21,27 @@
 #endif
 
 #include <windows.h>
-#include <wininet.h> // InternetOpenW, InternetConnectW and the FTP calls
+
+#include <curl/curl.h>
 
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <fstream>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-// InternetOpenW and the rest of wininet live in wininet.lib
-#pragma comment(lib, "wininet.lib")
+#include "Encoding.hpp" // ToUtf8, the same boundary as everywhere else
 
 
 namespace OddlyDeployTool
 {
 
-	// In the order the checks run: the source folder, the
-	// connection to the server, the folders on that server, then
-	// the files themselves
+	// In the order the checks run: the source folder, then the
+	// server, then the files themselves
 	enum class UploadError : uint8_t
 	{
 		BadSource,        // the folder to send cannot be read
@@ -55,13 +52,24 @@ namespace OddlyDeployTool
 	};
 
 
+	// The three things a server can be reached with. The port
+	// comes with the protocol unless the settings name one
+	enum class UploadProtocol : uint8_t
+	{
+		Ftp,   // plain, port 21
+		Ftps,  // the same, with TLS on top, port 21
+		Sftp,  // over SSH, port 22
+	};
+
+
 	// Where the folder goes, and who is allowed to put it there.
 	// The password is a plain value like every other one here and
 	// is never written anywhere
 	struct UploadSettings
 	{
+		UploadProtocol protocol = UploadProtocol::Ftp;
 		std::wstring host;
-		std::uint16_t port = 21;
+		std::uint16_t port = 0;   // 0 is the port of the protocol
 		std::wstring user;
 		std::wstring password;
 
@@ -72,8 +80,8 @@ namespace OddlyDeployTool
 	};
 
 
-	// What a running upload reports while it works. The copies run
-	// on their own thread, so both fields are atomics: the worker
+	// What a running upload reports while it works. The send runs
+	// on its own thread, so both fields are atomics: the worker
 	// writes them, the frame only ever reads them
 	struct UploadProgress
 	{
@@ -96,12 +104,8 @@ namespace OddlyDeployTool
 		L"run_local_server.bat"
 	};
 
-	// How much is asked of the network at a time. A game file is
-	// tens of megabytes and none of them has to exist in memory
-	inline constexpr std::uint32_t kBlockSize = 1024 * 1024;
-
 	// A server that is gone must not hold the tool for ever
-	inline constexpr DWORD kTimeoutMs = 15000;
+	inline constexpr long kConnectTimeout = 30;
 
 
 	// Every file of the folder, with the path it sits at, so the
@@ -154,7 +158,7 @@ namespace OddlyDeployTool
 	// that cannot be measured is left out of the total: the send
 	// further down is the thing that decides whether it is there
 	inline std::uintmax_t UploadSize(const std::filesystem::path& www,
-		const std::span<const std::filesystem::path>& list)
+		const std::vector<std::filesystem::path>& list)
 	{
 		std::uintmax_t total = 0;
 
@@ -171,111 +175,52 @@ namespace OddlyDeployTool
 	}
 
 
-	// The two handles a FTP connection is made of, closed in the
-	// order they were opened. This is the only place in the file
-	// that knows what a HINTERNET is
-	struct FtpLink
+	// One part of a path, escaped for a URL. curl does the
+	// escaping and what it hands back is freed with curl_free and
+	// nothing else
+	inline std::string EscapePart(const std::string& part)
 	{
-		HINTERNET session = nullptr;
-		HINTERNET link = nullptr;
+		char* escaped = curl_easy_escape(nullptr, part.c_str(),
+			static_cast<int>(part.size()));
 
-		FtpLink() = default;
+		std::string out = (escaped != nullptr) ? escaped : part;
+		curl_free(escaped);
 
-		FtpLink(const FtpLink&) = delete;
-		FtpLink& operator=(const FtpLink&) = delete;
-
-		~FtpLink() { Close(); }
-
-
-		void Close()
-		{
-			if (link != nullptr)
-			{
-				InternetCloseHandle(link);
-				link = nullptr;
-			}
-
-			if (session != nullptr)
-			{
-				InternetCloseHandle(session);
-				session = nullptr;
-			}
-		}
-	};
-
-
-	// The connection, opened into the link it is handed. A failure
-	// leaves that link closed, so the caller never has to clean up
-	// after a connection that did not happen
-	inline std::expected<void, UploadError> OpenFtp(
-		const UploadSettings& settings, FtpLink& link)
-	{
-		link.session = InternetOpenW(L"OddlyDeployTool",
-			INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
-
-		if (link.session == nullptr)
-			return std::unexpected(UploadError::NoConnection);
-
-		// The buffer of InternetSetOptionW is not const, so the
-		// delay is a plain value of its own
-		DWORD timeout = kTimeoutMs;
-		InternetSetOptionW(link.session, INTERNET_OPTION_CONNECT_TIMEOUT,
-			&timeout, sizeof(timeout));
-		InternetSetOptionW(link.session, INTERNET_OPTION_SEND_TIMEOUT,
-			&timeout, sizeof(timeout));
-		InternetSetOptionW(link.session, INTERNET_OPTION_RECEIVE_TIMEOUT,
-			&timeout, sizeof(timeout));
-
-		// Passive, because that is the one that works behind a
-		// router, and binary, because a wasm file that travels as
-		// text is a dead file
-		link.link = InternetConnectW(link.session, settings.host.c_str(),
-			settings.port, settings.user.c_str(), settings.password.c_str(),
-			INTERNET_SERVICE_FTP, INTERNET_FLAG_PASSIVE, 0);
-
-		if (link.link == nullptr)
-		{
-			return std::unexpected(GetLastError() == ERROR_INTERNET_LOGIN_FAILURE
-				? UploadError::BadLogin
-				: UploadError::NoConnection);
-		}
-
-		return {};
+		return out;
 	}
 
 
-	// The folder on the server, made level by level. Entering a
-	// level proves it is there, so the create is only asked for
-	// when the enter failed, and a level that already exists is
-	// never an error
-	inline std::expected<void, UploadError> EnsureDirectory(
-		const FtpLink& link, const std::wstring& remotePath)
+	// The URL of one file on the server. The parts of the path are
+	// escaped one by one, because a name holding a space or an
+	// accent is a name curl would otherwise never find
+	inline std::string BuildUrl(const UploadSettings& settings,
+		const std::wstring& remotePath)
 	{
-		std::wstring level;
+		std::string url = (settings.protocol == UploadProtocol::Sftp)
+			? "sftp://"
+			: "ftp://";
 
-		std::size_t start = 0;
+		url += ToUtf8(settings.host);
 
-		while (start < remotePath.size())
+		if (settings.port != 0)
+			url += ":" + std::to_string(settings.port);
+
+		std::wstring path = remotePath;
+
+		if (path.empty() || path.front() != L'/')
+			path.insert(path.begin(), L'/');
+
+		std::size_t start = 1;
+
+		while (start <= path.size())
 		{
-			const std::size_t slash = remotePath.find(L'/', start);
+			const std::size_t slash = path.find(L'/', start);
 			const std::size_t length = (slash == std::wstring::npos)
 				? std::wstring::npos
 				: slash - start;
 
-			const std::wstring part = remotePath.substr(start, length);
-
-			if (!part.empty())
-			{
-				level += L"/" + part;
-
-				if (!FtpSetCurrentDirectoryW(link.link, level.c_str()))
-				{
-					FtpCreateDirectoryW(link.link, level.c_str());
-
-					if (!FtpSetCurrentDirectoryW(link.link, level.c_str()))
-						return std::unexpected(UploadError::BadRemoteFolder);
-				}
-			}
+			url += "/";
+			url += EscapePart(ToUtf8(path.substr(start, length)));
 
 			if (slash == std::wstring::npos)
 				break;
@@ -283,86 +228,166 @@ namespace OddlyDeployTool
 			start = slash + 1;
 		}
 
-		return {};
+		return url;
 	}
 
 
-	// One file, in blocks, straight from the disk to the server.
-	// The counter moves with what the network really took and not
-	// with what was asked of it, because the two are not always
-	// the same
-	inline std::expected<void, UploadError> UploadFile(const FtpLink& link,
+	// What a curl error means for the person waiting for the send.
+	// The codes are curl's own and the two that carry weight are
+	// the login and the folder of the server
+	inline UploadError CurlError(CURLcode code)
+	{
+		switch (code)
+		{
+		case CURLE_COULDNT_CONNECT:
+		case CURLE_COULDNT_RESOLVE_HOST:
+		case CURLE_OPERATION_TIMEDOUT:
+		case CURLE_SSL_CONNECT_ERROR:
+			return UploadError::NoConnection;
+
+		case CURLE_LOGIN_DENIED:
+		case CURLE_AUTH_ERROR:
+			return UploadError::BadLogin;
+
+		case CURLE_REMOTE_FILE_NOT_FOUND:
+		case CURLE_REMOTE_ACCESS_DENIED:
+			return UploadError::BadRemoteFolder;
+
+		default:
+			return UploadError::TransferFailed;
+		}
+	}
+
+
+	// What the two callbacks of curl share: the file being read,
+	// the bar to move, and where the count stood when this file
+	// started
+	struct SendContext
+	{
+		std::ifstream* in = nullptr;
+		UploadProgress* progress = nullptr;
+		std::uintmax_t base = 0;
+	};
+
+
+	// What curl asks for when it is ready to take more bytes. A
+	// return of zero is the end of the file
+	inline std::size_t ReadBlock(char* buffer, std::size_t size,
+		std::size_t count, void* userdata)
+	{
+		SendContext& context = *static_cast<SendContext*>(userdata);
+
+		const std::streamsize wanted = static_cast<std::streamsize>(size * count);
+		context.in->read(buffer, wanted);
+
+		return static_cast<std::size_t>(context.in->gcount());
+	}
+
+
+	// What curl says while the bytes travel. The count is that of
+	// the file in flight, so the start of it is added back for the
+	// bar to mean the whole job. A return that is not zero would
+	// cancel the send, and nothing here wants that
+	inline int ReportProgress(void* userdata, curl_off_t, curl_off_t,
+		curl_off_t, curl_off_t sent)
+	{
+		SendContext& context = *static_cast<SendContext*>(userdata);
+
+		if (context.progress != nullptr)
+			context.progress->bytesDone =
+				context.base + static_cast<std::uintmax_t>(sent);
+
+		return 0;
+	}
+
+
+	// One file, straight from the disk to the server. Everything
+	// curl needs to know is set here and nowhere else, and the
+	// handle it gets is gone before this function returns. It
+	// answers with the size of the file, which is what the caller
+	// adds to the count
+	inline std::expected<std::uintmax_t, UploadError> UploadFile(
+		const UploadSettings& settings,
 		const std::filesystem::path& local,
 		const std::wstring& remote,
+		std::uintmax_t base,
 		UploadProgress* progress)
 	{
-		HINTERNET file = FtpOpenFileW(link.link, remote.c_str(),
-			GENERIC_WRITE, FTP_TRANSFER_TYPE_BINARY, 0);
-
-		if (file == nullptr)
-			return std::unexpected(UploadError::TransferFailed);
-
 		std::ifstream in(local, std::ios::binary);
-		std::vector<char> block(kBlockSize);
 
-		bool failed = !in;
+		if (!in)
+			return std::unexpected(UploadError::BadSource);
 
-		while (!failed)
-		{
-			in.read(block.data(), static_cast<std::streamsize>(block.size()));
-			const std::streamsize got = in.gcount();
+		std::error_code err;
+		std::uintmax_t size = std::filesystem::file_size(local, err);
 
-			if (got <= 0)
-				break;
+		if (err)
+			size = 0;
 
-			std::streamsize sent = 0;
+		SendContext context{ &in, progress, base };
 
-			while (sent < got)
-			{
-				DWORD written = 0;
+		CURL* curl = curl_easy_init();
 
-				if (!InternetWriteFile(file, block.data() + sent,
-					static_cast<DWORD>(got - sent), &written))
-				{
-					failed = true;
-					break;
-				}
-
-				if (written == 0)
-				{
-					failed = true;
-					break;
-				}
-
-				sent += written;
-
-				if (progress != nullptr)
-					progress->bytesDone += written;
-			}
-		}
-
-		// Checked after the close and not before: the server only
-		// has the file once the handle is gone, and a send that
-		// died at the very end is still a failed send
-		if (!InternetCloseHandle(file))
-			failed = true;
-
-		if (failed)
+		if (curl == nullptr)
 			return std::unexpected(UploadError::TransferFailed);
 
-		return {};
+		const std::string url = BuildUrl(settings, remote);
+		const std::string identity =
+			ToUtf8(settings.user) + ":" + ToUtf8(settings.password);
+
+		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+		curl_easy_setopt(curl, CURLOPT_USERPWD, identity.c_str());
+		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeout);
+
+		// The folders of the server are made on the way up, for
+		// FTP and SFTP alike
+		curl_easy_setopt(curl, CURLOPT_FTP_CREATE_MISSING_DIRS,
+			CURLFTP_CREATE_DIR_RETRY);
+
+		curl_easy_setopt(curl, CURLOPT_READFUNCTION, ReadBlock);
+		curl_easy_setopt(curl, CURLOPT_READDATA, &context);
+		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE,
+			static_cast<curl_off_t>(size));
+
+		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ReportProgress);
+		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &context);
+
+		// The plain one stays plain and the secure one asks the
+		// server for TLS before anything travels
+		if (settings.protocol == UploadProtocol::Ftps)
+			curl_easy_setopt(curl, CURLOPT_USE_SSL, CURLUSESSL_ALL);
+
+		const CURLcode code = curl_easy_perform(curl);
+
+		curl_easy_cleanup(curl);
+
+		if (code != CURLE_OK)
+			return std::unexpected(CurlError(code));
+
+		return size;
 	}
 
 
 	// Everything reaching this point has already been through a
 	// deployment: the folder holds what it holds and this function
-	// sends it. The folders of the server are made as the walk
-	// meets them and each file goes to the path it had locally
+	// sends it. The shape of the folder is rebuilt on the server
+	// and each file goes to the path it had locally
 	inline std::expected<UploadReport, UploadError> Upload(
 		const std::filesystem::path& www,
 		const UploadSettings& settings,
 		UploadProgress* progress = nullptr)
 	{
+		// curl wants to be told once that the program starts and
+		// once that it is over. A value that is built on the first
+		// call does both and cannot be forgotten
+		static const struct CurlGuard
+		{
+			CurlGuard() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+			~CurlGuard() { curl_global_cleanup(); }
+		} curlGuard;
+
 		const std::expected<std::vector<std::filesystem::path>, UploadError> list =
 			UploadList(www);
 
@@ -374,16 +399,6 @@ namespace OddlyDeployTool
 			progress->bytesDone = 0;
 			progress->bytesTotal = UploadSize(www, *list);
 		}
-
-		FtpLink link;
-
-		const std::expected<void, UploadError> open = OpenFtp(settings, link);
-
-		if (!open)
-			return std::unexpected(open.error());
-
-		UploadReport report{};
-		std::wstring lastFolder;
 
 		// The paths of the server are absolute from its root, so
 		// whatever was typed becomes one: "/www", "www" and "/www/"
@@ -401,33 +416,20 @@ namespace OddlyDeployTool
 		if (root.back() != L'/')
 			root.push_back(L'/');
 
+		UploadReport report{};
+		std::uintmax_t sent = 0;
+
 		for (const std::filesystem::path& name : *list)
 		{
 			const std::wstring remote = root + name.generic_wstring();
 
-			const std::wstring folder =
-				remote.substr(0, remote.find_last_of(L'/'));
+			const std::expected<std::uintmax_t, UploadError> one =
+				UploadFile(settings, www / name, remote, sent, progress);
 
-			// The walk can jump from one folder to another, so the
-			// folder is made when it changes and not before every
-			// single file
-			if (folder != lastFolder)
-			{
-				const std::expected<void, UploadError> made =
-					EnsureDirectory(link, folder);
+			if (!one)
+				return std::unexpected(one.error());
 
-				if (!made)
-					return std::unexpected(made.error());
-
-				lastFolder = folder;
-			}
-
-			const std::expected<void, UploadError> sent =
-				UploadFile(link, www / name, remote, progress);
-
-			if (!sent)
-				return std::unexpected(sent.error());
-
+			sent += *one;
 			report.filesUploaded += 1;
 		}
 

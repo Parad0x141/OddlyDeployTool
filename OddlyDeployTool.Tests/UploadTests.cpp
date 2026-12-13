@@ -156,3 +156,33 @@ TEST(Upload, AFolderThatCannotBeReadIsABadSource)
 	ASSERT_FALSE(list);
 	EXPECT_EQ(list.error(), UploadError::BadSource);
 }
+
+
+TEST(Upload, BuildUrlTellsTheProtocolAndEscapesThePath)
+{
+	UploadSettings settings;
+	settings.host = L"ftp.example.com";
+
+	// The plain one, and the port stays with the protocol
+	EXPECT_EQ(BuildUrl(settings, L"/www/index.html"),
+		"ftp://ftp.example.com/www/index.html");
+
+	// A name holding a space or an accent is escaped part by part,
+	// because a URL is not a place for either of them
+	EXPECT_EQ(BuildUrl(settings, L"/www/mes fichiers/d\u00e9j\u00e0 vu.bin"),
+		"ftp://ftp.example.com/www/mes%20fichiers/d%C3%A9j%C3%A0%20vu.bin");
+
+	// The three protocols, and the port when one was named
+	settings.port = 21;
+	EXPECT_EQ(BuildUrl(settings, L"/x.dat"),
+		"ftp://ftp.example.com:21/x.dat");
+
+	settings.protocol = UploadProtocol::Ftps;
+	EXPECT_EQ(BuildUrl(settings, L"/x.dat"),
+		"ftp://ftp.example.com:21/x.dat");
+
+	settings.protocol = UploadProtocol::Sftp;
+	settings.port = 22;
+	EXPECT_EQ(BuildUrl(settings, L"/x.dat"),
+		"sftp://ftp.example.com:22/x.dat");
+}
