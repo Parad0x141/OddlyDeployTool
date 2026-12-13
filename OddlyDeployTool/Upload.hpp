@@ -385,10 +385,25 @@ namespace OddlyDeployTool
 		UploadReport report{};
 		std::wstring lastFolder;
 
+		// The paths of the server are absolute from its root, so
+		// whatever was typed becomes one: "/www", "www" and "/www/"
+		// all mean the same folder there
+		std::wstring root = settings.remoteFolder;
+
+		while (!root.empty() && root.back() == L'/')
+			root.pop_back();
+
+		if (root.empty())
+			root = L"/";
+		else if (root.front() != L'/')
+			root.insert(root.begin(), L'/');
+
+		if (root.back() != L'/')
+			root.push_back(L'/');
+
 		for (const std::filesystem::path& name : *list)
 		{
-			const std::wstring remote =
-				settings.remoteFolder + L"/" + name.generic_wstring();
+			const std::wstring remote = root + name.generic_wstring();
 
 			const std::wstring folder =
 				remote.substr(0, remote.find_last_of(L'/'));

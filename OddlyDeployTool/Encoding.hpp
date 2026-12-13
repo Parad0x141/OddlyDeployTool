@@ -48,4 +48,28 @@ namespace OddlyDeployTool
 		return utf8;
 	}
 
+
+	// And the other way round: the interface writes UTF8 and this
+	// codebase reads wide, so a text that comes back from a field
+	// crosses here. Same rule as above, a text that cannot be
+	// converted comes back empty rather than half converted
+	inline std::wstring ToWide(std::string_view text)
+	{
+		if (text.empty())
+			return {};
+
+		const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+			static_cast<int>(text.size()), nullptr, 0);
+
+		if (needed <= 0)
+			return {};
+
+		std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+
+		MultiByteToWideChar(CP_UTF8, 0, text.data(),
+			static_cast<int>(text.size()), wide.data(), needed);
+
+		return wide;
+	}
+
 } // namespace OddlyDeployTool

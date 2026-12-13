@@ -23,6 +23,7 @@
 
 #include "Encoding.hpp"    // ToUtf8, which every string crosses
 #include "FileChecker.hpp" // GameSource, MissingFiles, the validations
+#include "Upload.hpp"      // UploadSettings, the identity of the server
 
 namespace OddlyDeployTool
 {
@@ -80,6 +81,21 @@ namespace OddlyDeployTool
 		// The line at the bottom, and whether it is bad news
 		std::wstring status;
 		bool statusIsError = false;
+
+		// The upload tab: who the server is, where the folder the
+		// last deployment left its result, and the line its own run
+		// ends with. The folder is filled by the deployment and
+		// never asked for again
+		UploadSettings server;
+		std::filesystem::path uploadWww;
+		bool uploading = false;
+		std::wstring uploadStatus;
+		bool uploadStatusIsError = false;
+
+		// What each tab needed the last time it was drawn, so that
+		// a click on the other one never resizes the window
+		float deployHeight = 0.0f;
+		float uploadHeight = 0.0f;
 	};
 
 

@@ -28,6 +28,7 @@
 #include "Interface.hpp"
 #include "Renderer.hpp"
 #include "Style.hpp"
+#include "Upload.hpp"
 
 // CoInitializeEx, CoCreateInstance and CoTaskMemFree live in ole32.
 // Declared here rather than in the project settings so it travels
@@ -78,9 +79,31 @@ namespace
 
 		std::wstring status;
 		bool statusIsError = false;
+
+		// The folder the copies landed in, on a run that worked:
+		// the upload tab sends it and never asks where it is
+		std::filesystem::path www;
 	};
 
 	DeployOutcome g_outcome;
+
+	// The upload runs on its own thread for the very reason the
+	// deployment does: six hundred megabytes over a network take
+	// long enough that a window which stops painting looks like it
+	// has crashed. The three are the same three as above, and the
+	// two jobs never run at the same time
+	UploadProgress g_uploadProgress;
+	std::thread g_uploadThread;
+	std::atomic<bool> g_uploadFinished{ true };
+
+
+	struct UploadOutcome
+	{
+		std::wstring status;
+		bool statusIsError = false;
+	};
+
+	UploadOutcome g_uploadOutcome;
 
 	LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
 		WPARAM wParam, LPARAM lParam)
@@ -385,9 +408,10 @@ namespace
 
 				if (report)
 				{
+					outcome.www = destination / kUploadFolder;
 					outcome.status = L"Deployed " +
 						std::to_wstring(report->filesCopied) +
-						L" files to " + (destination / kUploadFolder).wstring();
+						L" files to " + outcome.www.wstring();
 				}
 				else if (report.error() == DeployError::DestinationTaken)
 				{
@@ -409,6 +433,82 @@ namespace
 				// Last, and with a release: everything the frame is
 				// about to read is in place before it is told so
 				g_deployFinished.store(true, std::memory_order_release);
+			});
+	}
+
+
+	// What an upload says when it did not work, in the same voice
+	// as DescribeError
+	std::wstring DescribeUploadError(UploadError error)
+	{
+		switch (error)
+		{
+		case UploadError::BadSource:       return L"The folder to send cannot be read.";
+		case UploadError::NoConnection:    return L"The server did not answer.";
+		case UploadError::BadLogin:        return L"The server refused the identity.";
+		case UploadError::BadRemoteFolder: return L"The folder on the server could not be made.";
+		case UploadError::TransferFailed:  return L"A file could not be sent.";
+		}
+
+		return L"The upload failed.";
+	}
+
+
+	// One field of the server form, bound to the wide string the
+	// state keeps: ImGui only speaks UTF8, so the value crosses
+	// once on its way in and once again on its way out
+	bool InputWide(const char* label, std::wstring& value,
+		ImGuiInputTextFlags flags = 0)
+	{
+		std::string buffer = ToUtf8(value);
+		buffer.resize(buffer.size() + 256, '\0'); // room to type in
+
+		if (!ImGui::InputText(label, buffer.data(), buffer.size(), flags))
+			return false;
+
+		value = ToWide(std::string_view(buffer.c_str()));
+		return true;
+	}
+
+
+	// The upload button, and the second place that talks to the
+	// world. The folder is the one the deployment left behind, so
+	// nobody has to say twice where the result sits
+	void RunUpload(WindowState& state)
+	{
+		if (state.uploading || state.uploadWww.empty())
+			return;
+
+		// Everything the worker needs is copied out of the state
+		// here, for the same reason the deployment does it
+		const UploadSettings settings = state.server;
+		const std::filesystem::path www = state.uploadWww;
+
+		state.uploading = true;
+		g_uploadFinished.store(false, std::memory_order_relaxed);
+
+		g_uploadThread = std::thread([settings, www]()
+			{
+				UploadOutcome outcome;
+
+				const auto report = Upload(www, settings, &g_uploadProgress);
+
+				if (report)
+				{
+					outcome.status = L"Uploaded " +
+						std::to_wstring(report->filesUploaded) +
+						L" files to " + settings.host;
+				}
+				else
+				{
+					outcome.status = DescribeUploadError(report.error());
+					outcome.statusIsError = true;
+				}
+
+				g_uploadOutcome = std::move(outcome);
+
+				// Last, and with a release, like the deployment
+				g_uploadFinished.store(true, std::memory_order_release);
 			});
 	}
 
@@ -609,6 +709,12 @@ namespace
 			{
 				state.status = std::move(g_outcome.status);
 				state.statusIsError = g_outcome.statusIsError;
+
+				// A deployment that worked left a folder ready to
+				// travel, so the upload tab already knows where it
+				// is and never asks for it a second time
+				if (!g_outcome.www.empty())
+					state.uploadWww = std::move(g_outcome.www);
 			}
 		}
 
@@ -670,6 +776,97 @@ namespace
 	}
 
 
+	// The upload, in a tab of its own: the identity of the server,
+	// the folder the deployment left behind, and the same bar the
+	// deployment uses. It is kept out of the deployment zones so
+	// that neither one ever crowds the other
+	void DrawUpload(WindowState& state, HWND owner)
+	{
+		// A run that finished hands its answer over exactly once,
+		// and the frame that sees the flag go up is the one that
+		// puts it on screen
+		if (state.uploading && g_uploadFinished.load(std::memory_order_acquire))
+		{
+			g_uploadThread.join();
+			state.uploading = false;
+			state.uploadStatus = std::move(g_uploadOutcome.status);
+			state.uploadStatusIsError = g_uploadOutcome.statusIsError;
+		}
+
+		ImGui::SeparatorText("FTP SERVER");
+
+		InputWide("Host", state.server.host);
+
+		int port = state.server.port;
+
+		if (ImGui::InputInt("Port", &port) && port > 0 && port <= 65535)
+			state.server.port = static_cast<std::uint16_t>(port);
+
+		InputWide("User", state.server.user);
+		InputWide("Password", state.server.password, ImGuiInputTextFlags_Password);
+		InputWide("Remote folder", state.server.remoteFolder);
+
+		ImGui::Spacing();
+		ImGui::SeparatorText("FOLDER TO SEND");
+
+		// The deployment is the answer to where the folder is, so
+		// the tool only asks when this session has not made one yet
+		if (state.uploadWww.empty())
+		{
+			if (ImGui::Button("Select the www folder"))
+			{
+				const std::filesystem::path picked =
+					PickFolder(owner, L"Select the www folder");
+
+				if (!picked.empty())
+					state.uploadWww = picked;
+			}
+		}
+		else
+		{
+			ImGui::TextUnformatted(ToUtf8(state.uploadWww.wstring()).c_str());
+		}
+
+		ImGui::PushStyleColor(ImGuiCol_Button, Palette::Primary);
+		ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Palette::PrimaryHovered);
+		ImGui::PushStyleColor(ImGuiCol_ButtonActive, Palette::PrimaryActive);
+
+		const bool ready = !state.uploadWww.empty() && !state.server.host.empty() &&
+			!state.server.user.empty();
+
+		ImGui::BeginDisabled(!ready || state.uploading);
+
+		if (ImGui::Button("Upload", ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)))
+			RunUpload(state);
+
+		ImGui::EndDisabled();
+		ImGui::PopStyleColor(3);
+
+		// The bar while the files travel, the line when they are
+		// over: the two never show together, exactly as above
+		if (state.uploading)
+		{
+			const std::uintmax_t done =
+				g_uploadProgress.bytesDone.load(std::memory_order_relaxed);
+			const std::uintmax_t total =
+				g_uploadProgress.bytesTotal.load(std::memory_order_relaxed);
+
+			const double fraction = (total > 0)
+				? static_cast<double>(done) / static_cast<double>(total)
+				: 0.0;
+
+			ImGui::ProgressBar(static_cast<float>(fraction),
+				ImVec2(ImGui::GetContentRegionAvail().x, 0.0f));
+		}
+		else if (!state.uploadStatus.empty())
+		{
+			ImGui::TextColored(
+				state.uploadStatusIsError ? Palette::Red : Palette::Green,
+				"%s", ToUtf8(state.uploadStatus).c_str());
+		}
+	}
+
+
 	// The window has no grip and no maximize box, so its height is
 	// the layout's to decide and not the user's: the client area is
 	// asked for exactly the height the last row needs, and the frame
@@ -722,35 +919,72 @@ namespace
 		ImGui::TextColored(Palette::Muted, "'It ain't my fault ! It's that Abe guy !'");
 		ImGui::Spacing();
 
-		DrawRelease(state, owner);
-		ImGui::Spacing();
+		// The deployment and the upload, each in a tab of its own,
+		// so that neither ever crowds the other. Each tab keeps the
+		// height it needed, and the window is cut to the taller of
+		// the two, so a click on one of them never resizes it
+		const float tabTop = ImGui::GetCursorPosY();
+		float activeHeight = 0.0f;
 
-		ImGui::SeparatorText("GAMES");
-
-		for (GameRow& row : state.games)
+		if (ImGui::BeginTabBar("OddlyZones"))
 		{
-			DrawGame(row, owner);
-			ImGui::Spacing();
+			if (ImGui::BeginTabItem("Deploy"))
+			{
+				const float start = ImGui::GetCursorPosY();
+
+				DrawRelease(state, owner);
+				ImGui::Spacing();
+
+				ImGui::SeparatorText("GAMES");
+
+				for (GameRow& row : state.games)
+				{
+					DrawGame(row, owner);
+					ImGui::Spacing();
+				}
+
+				DrawDestination(state, owner);
+				ImGui::Spacing();
+
+				ImGui::Separator();
+				DrawDeploy(state);
+				ImGui::Spacing();
+
+				DrawStatus(state);
+
+				state.deployHeight = ImGui::GetCursorPosY() - start;
+				activeHeight = state.deployHeight;
+
+				ImGui::EndTabItem();
+			}
+
+			if (ImGui::BeginTabItem("Upload"))
+			{
+				const float start = ImGui::GetCursorPosY();
+
+				DrawUpload(state, owner);
+
+				state.uploadHeight = ImGui::GetCursorPosY() - start;
+				activeHeight = state.uploadHeight;
+
+				ImGui::EndTabItem();
+			}
+
+			ImGui::EndTabBar();
 		}
 
-		DrawDestination(state, owner);
-		ImGui::Spacing();
+		// What the tab bar adds outside the content of a tab is its
+		// own row and the margin below it. The rest of the height
+		// the window needs is the content of the taller tab, and it
+		// is measured after both of them: a line or a bar belongs
+		// to this window as much as the zones above, and a row that
+		// only appears later has to be counted as well
+		const float chrome = ImGui::GetCursorPosY() - tabTop - activeHeight;
+		const float tallest = (state.deployHeight > state.uploadHeight)
+			? state.deployHeight
+			: state.uploadHeight;
 
-		ImGui::Separator();
-		DrawDeploy(state);
-		ImGui::Spacing();
-
-		DrawStatus(state);
-
-		// Measured after the status zone: the line and the bar
-		// belong to this window as much as the zones above them,
-		// and a row that only appears later, a refusal or the end
-		// of a run, has to be counted as well. The modal that zone
-		// opens is a window of its own: BeginPopupModal pushes it
-		// and EndPopup comes back to this one, so the cursor read
-		// here is this window's either way. The bottom padding of
-		// the window is the rest of the height it needs
-		const float needed = ImGui::GetCursorPosY() +
+		const float needed = tabTop + chrome + tallest +
 			ImGui::GetStyle().WindowPadding.y;
 
 		ImGui::End();
@@ -875,6 +1109,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	// returns is a crash
 	if (g_deployThread.joinable())
 		g_deployThread.join();
+
+	if (g_uploadThread.joinable())
+		g_uploadThread.join();
 
 	g_renderer = nullptr;
 	renderer.Shutdown();
