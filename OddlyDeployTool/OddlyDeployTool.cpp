@@ -426,7 +426,7 @@ namespace
 		if (ImGui::Button("Select runtime folder"))
 		{
 			const std::filesystem::path picked =
-				PickFolder(owner, L"Select the release folder");
+				PickFolder(owner, L"Select the runtime folder");
 
 			if (!picked.empty())
 				SelectRelease(state, picked);
