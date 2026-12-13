@@ -270,11 +270,52 @@ namespace
 		case DeployError::NoGameFiles:      return L"No game was chosen.";
 		case DeployError::DestinationTaken: return L"The www folder already contains files.";
 		case DeployError::BadDestination:   return L"The destination could not be used.";
+		case DeployError::NotEnoughSpace:   return L"There is not enough free space on this drive.";
 		case DeployError::CopyFailed:       return L"A file could not be copied.";
 		case DeployError::ManifestFailed:   return L"The manifest could not be written.";
 		}
 
 		return L"The deployment failed.";
+	}
+
+
+	// The same size in a unit a person reads: one decimal on the
+	// biggest unit, whole numbers below it, so the line stays one
+	// line and 340 MB never reads as 0 GB
+	std::wstring BytesToText(std::uintmax_t bytes)
+	{
+		constexpr std::uintmax_t kKilo = 1024;
+		constexpr std::uintmax_t kMega = kKilo * 1024;
+		constexpr std::uintmax_t kGiga = kMega * 1024;
+
+		if (bytes >= kGiga)
+			return std::to_wstring(bytes / kGiga) + L"." +
+				std::to_wstring((bytes % kGiga) * 10 / kGiga) + L" GB";
+
+		if (bytes >= kMega)
+			return std::to_wstring(bytes / kMega) + L" MB";
+
+		if (bytes >= kKilo)
+			return std::to_wstring(bytes / kKilo) + L" KB";
+
+		return std::to_wstring(bytes) + L" B";
+	}
+
+
+	// The line a drive too small gets: both numbers, because the
+	// only thing the user can do with the message is free some room
+	// and they need to know how much
+	std::wstring DescribeNoRoom(const std::filesystem::path& destination,
+		const RuntimeSource& runtime, const std::vector<GameSource>& games)
+	{
+		std::error_code err;
+		const std::filesystem::space_info space =
+			std::filesystem::space(destination, err);
+
+		return L"This deployment needs " +
+			BytesToText(DeploymentSize(runtime, games)) +
+			L", this drive has " + BytesToText(err ? 0 : space.available) +
+			L" free.";
 	}
 
 
@@ -293,6 +334,17 @@ namespace
 			if (report.error() == DeployError::DestinationTaken)
 			{
 				state.confirmOverwrite = true;
+				return;
+			}
+
+			// The one error that comes with numbers the user needs
+			// to read, so it is written here rather than described
+			// by name alone
+			if (report.error() == DeployError::NotEnoughSpace)
+			{
+				state.status = DescribeNoRoom(state.destination,
+					RuntimeSource{ state.releaseFolder }, games);
+				state.statusIsError = true;
 				return;
 			}
 

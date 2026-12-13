@@ -39,15 +39,16 @@ namespace OddlyDeployTool
 	};
 
 	// In the order the checks run: nothing to deploy, then the
-	// destination, then the copies themselves, then the manifest
-	// that describes them, then the swap that puts them in place.
-	// NoGameFiles comes first because it stops before anything
-	// touches the disk
+	// destination, then the room left on the drive, then the copies
+	// themselves, then the manifest that describes them, then the
+	// swap that puts them in place. NoGameFiles comes first because
+	// it stops before anything touches the disk
 	enum class DeployError : uint8_t
 	{
 		NoGameFiles,
 		DestinationTaken,
 		BadDestination,
+		NotEnoughSpace,
 		CopyFailed,
 		ManifestFailed
 	};
@@ -207,6 +208,89 @@ namespace OddlyDeployTool
 		}
 
 		return written;
+	}
+
+
+	// The bytes a list of names takes out of a folder, read from
+	// the folder itself. A name that cannot be measured is left out
+	// of the total: the copy further down is the thing that
+	// decides whether it is there, and it fails on it anyway
+	inline std::uintmax_t FolderSize(const std::filesystem::path& folder,
+		const std::span<const std::wstring_view>& list)
+	{
+		std::uintmax_t total = 0;
+
+		for (const std::wstring_view name : list)
+		{
+			std::error_code err;
+			const std::uintmax_t bytes =
+				std::filesystem::file_size(folder / name, err);
+
+			if (!err)
+				total += bytes;
+		}
+
+		return total;
+	}
+
+
+	// The same total for a source that came in as an image: the
+	// required names are looked up in the directory once more, so
+	// the drive can be measured before anything is written rather
+	// than after half of it
+	inline std::uintmax_t ImageSize(const GameSource& game,
+		const std::span<const std::wstring_view>& list)
+	{
+		ISOReader reader(game.origin);
+
+		if (!reader.IsOpen())
+			return 0;
+
+		auto entries = reader.ListFiles();
+
+		if (!entries)
+			return 0;
+
+		for (IsoEntry& entry : *entries)
+			ToLowerInPlace(entry.name);
+
+		std::uintmax_t total = 0;
+
+		for (const std::wstring_view name : list)
+		{
+			const auto it = std::find_if(entries->begin(), entries->end(),
+				[name](const IsoEntry& entry) { return name == entry.name; });
+
+			if (it != entries->end())
+				total += it->record.size;
+		}
+
+		return total;
+	}
+
+
+	// The bytes this deployment will put on the drive: the nine
+	// release files and the required list of every chosen game. It
+	// is measured on the sources, which is the only place that
+	// knows what the copy is about to ask the disk for
+	inline std::uintmax_t DeploymentSize(const RuntimeSource& runtime,
+		const std::vector<GameSource>& games)
+	{
+		std::uintmax_t total = FolderSize(runtime.origin, kReleaseFiles);
+
+		for (const GameSource& game : games)
+		{
+			const bool isOddysee = (game.kind == GameKind::Oddysee);
+			const std::span<const std::wstring_view> list =
+				isOddysee ? std::span<const std::wstring_view>(kOddyseeFiles)
+				: std::span<const std::wstring_view>(kExoddusFiles);
+
+			total += IsImage(game.origin)
+				? ImageSize(game, list)
+				: FolderSize(game.origin, list);
+		}
+
+		return total;
 	}
 
 
@@ -383,6 +467,24 @@ namespace OddlyDeployTool
 
 			if (err)
 				return std::unexpected(DeployError::BadDestination);
+		}
+
+		// The drive, measured before the first copy rather than in
+		// the middle of it: a deployment that cannot fit says so
+		// and takes its staging folder with it, instead of filling
+		// the drive halfway through and failing on the last file
+		{
+			std::error_code spaceErr;
+			const std::filesystem::space_info space =
+				std::filesystem::space(staging, spaceErr);
+
+			if (!spaceErr && space.available < DeploymentSize(runtime, games))
+			{
+				std::error_code err;
+				std::filesystem::remove_all(staging, err);
+
+				return std::unexpected(DeployError::NotEnoughSpace);
+			}
 		}
 
 		const std::expected<DeployReport, DeployError> filled =

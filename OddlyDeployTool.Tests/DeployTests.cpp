@@ -551,6 +551,43 @@ TEST(Deploy, AStagingLeftoverFromAnEarlierRunIsDiscarded)
 }
 
 
+TEST(Deploy, DeploymentSizeCountsWhatTheSourcesHold)
+{
+	// The drive is measured before the first copy, so this number
+	// has to be the one the copy would ask for: the nine release
+	// files and every required file of the chosen games. Every
+	// fixture file holds the five bytes of kFresh
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir oddysee;
+	std::vector<GameSource> games;
+	AddGame(oddysee.Path(), GameKind::Oddysee, games);
+
+	const std::uintmax_t oneGame =
+		(kReleaseFiles.size() + kOddyseeFiles.size()) * 5;
+
+	EXPECT_EQ(DeploymentSize(RuntimeSource{ release.Path() }, games), oneGame);
+
+	TempDir exoddus;
+	AddGame(exoddus.Path(), GameKind::Exoddus, games);
+
+	EXPECT_EQ(DeploymentSize(RuntimeSource{ release.Path() }, games),
+		oneGame + kExoddusFiles.size() * 5)
+		<< "the second game adds exactly its own list";
+
+	// A name the source does not hold is not counted: the copy
+	// fails on it further down, and the total must not pretend
+	// otherwise
+	std::error_code err;
+	std::filesystem::remove(exoddus.Path() / L"aslikexp.ddv", err);
+	ASSERT_FALSE(err);
+
+	EXPECT_EQ(DeploymentSize(RuntimeSource{ release.Path() }, games),
+		oneGame + (kExoddusFiles.size() - 1) * 5);
+}
+
+
 TEST(Deploy, ADeployWritesNothingElse)
 {
 	TempDir release;
