@@ -183,23 +183,41 @@ TEST(FileChecker, AReleaseMissingOneFileReportsIt)
 }
 
 
-TEST(FileChecker, ASubFolderIsWalkedOverNeverEntered)
+TEST(FileChecker, ASubFolderIsEnteredAndItsFilesCount)
 {
 	// Regression: the increment used to sit inside the regular file
-	// branch, so any entry that was not a regular file spun the scan
-	// forever. A sub folder must be stepped over, and it must never
-	// count as a release file
+	// branch, so any entry that was not a regular file spun the
+	// scan forever. And a store keeps its game files one level
+	// down, so the folders below are entered now: a file of the
+	// list sitting in one counts exactly like one at the top
 	TempDir dir;
 	for (const auto& name : kReleaseFiles)
+	{
+		if (name == L"app.js")
+			continue;
+
 		dir.Touch(std::wstring(name));
+	}
 
 	std::filesystem::create_directories(dir.Path() / "assets");
+	{
+		std::ofstream file(dir.Path() / "assets" / "app.js", std::ios::binary);
+		file.put('\0');
+	}
 
 	const auto files = ScanFolder(dir.Path());
 	ASSERT_TRUE(files)
 		<< "a sub folder must not stop the scan or hang it";
 
-	EXPECT_TRUE(ValidateReleaseFiles(*files));
+	EXPECT_TRUE(ValidateReleaseFiles(*files))
+		<< "the file one level down is the file the list names";
+
+	// And the copy knows where that file is, which is the second
+	// half of the same fact: the name alone would not reach it
+	const auto located = LocateFiles(dir.Path());
+	const auto it = located.find(L"app.js");
+	ASSERT_NE(it, located.end());
+	EXPECT_EQ(it->second.parent_path().filename(), L"assets");
 }
 
 

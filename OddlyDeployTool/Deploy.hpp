@@ -8,7 +8,9 @@
 #include <filesystem>
 #include <fstream>
 #include <span>
+#include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #include "FileChecker.hpp"  // GameSource and RuntimeSource, the validated inputs
@@ -201,23 +203,29 @@ namespace OddlyDeployTool
 	}
 
 
-	// One chosen game written out of a folder, with the same face
-	// as CopyFromImage: the required list, a target folder, a count
-	// of what went in, or the first thing that went wrong. Two
-	// transports, one shape, which is what lets the loop below have
-	// no continue in it and therefore nothing to forget after it
-	inline std::expected<std::size_t, DeployError> CopyFromFolder(
-		const GameSource& game,
+	// Every name of the list, copied from wherever the map says it
+	// sits and landed in the target under its own name. The map is
+	// what one walk of a folder produced, so a source that nests
+	// its files copies exactly like one that keeps them at the top,
+	// and the copy is always flat because that is the only shape
+	// the page can download
+	inline std::expected<std::size_t, DeployError> CopyLocated(
+		const std::unordered_map<std::wstring, std::filesystem::path>& located,
 		const std::span<const std::wstring_view>& list,
 		const std::filesystem::path& target,
 		DeployProgress* progress)
 	{
 		std::size_t written = 0;
-		std::error_code err;
 
 		for (const std::wstring_view name : list)
 		{
-			std::filesystem::copy_file(game.origin / name, target / name,
+			const auto it = located.find(std::wstring(name));
+
+			if (it == located.end())
+				return std::unexpected(DeployError::CopyFailed);
+
+			std::error_code err;
+			std::filesystem::copy_file(it->second, target / name,
 				std::filesystem::copy_options::overwrite_existing, err);
 
 			if (err)
@@ -243,20 +251,44 @@ namespace OddlyDeployTool
 	}
 
 
-	// The bytes a list of names takes out of a folder, read from
-	// the folder itself. A name that cannot be measured is left out
-	// of the total: the copy further down is the thing that
-	// decides whether it is there, and it fails on it anyway
+	// One chosen game written out of a folder, with the same face
+	// as CopyFromImage: the required list, a target folder, a count
+	// of what went in, or the first thing that went wrong. Two
+	// transports, one shape, which is what lets the loop below have
+	// no continue in it and therefore nothing to forget after it
+	inline std::expected<std::size_t, DeployError> CopyFromFolder(
+		const GameSource& game,
+		const std::span<const std::wstring_view>& list,
+		const std::filesystem::path& target,
+		DeployProgress* progress)
+	{
+		return CopyLocated(LocateFiles(game.origin), list, target, progress);
+	}
+
+
+	// The bytes a list of names takes out of a folder, measured on
+	// the files where that folder actually keeps them, which for a
+	// store can be one level down. A name the folder does not hold
+	// is left out of the total: the copy further down is the thing
+	// that decides whether it is there, and it fails on it anyway
 	inline std::uintmax_t FolderSize(const std::filesystem::path& folder,
 		const std::span<const std::wstring_view>& list)
 	{
+		const std::unordered_map<std::wstring, std::filesystem::path> located =
+			LocateFiles(folder);
+
 		std::uintmax_t total = 0;
 
 		for (const std::wstring_view name : list)
 		{
+			const auto it = located.find(std::wstring(name));
+
+			if (it == located.end())
+				continue;
+
 			std::error_code err;
 			const std::uintmax_t bytes =
-				std::filesystem::file_size(folder / name, err);
+				std::filesystem::file_size(it->second, err);
 
 			if (!err)
 				total += bytes;
@@ -384,34 +416,17 @@ namespace OddlyDeployTool
 	{
 		DeployReport report{};
 
-		// The nine release files, always, always at the root
+		// The nine release files, always, always at the root, and
+		// found the same way the game files below are: wherever the
+		// folder keeps them
 		{
-			std::error_code err;
+			const std::expected<std::size_t, DeployError> written = CopyLocated(
+				LocateFiles(runtime.origin), kReleaseFiles, target, progress);
 
-			for (const std::wstring_view name : kReleaseFiles)
-			{
-				std::filesystem::copy_file(runtime.origin / name,
-					target / name,
-					std::filesystem::copy_options::overwrite_existing, err);
+			if (!written)
+				return std::unexpected(written.error());
 
-				if (err)
-					return std::unexpected(DeployError::CopyFailed);
-
-				// Same as the transports below: the bar follows the
-				// bytes on disk, and a size it cannot read only
-				// costs it one step
-				if (progress != nullptr)
-				{
-					std::error_code sizeErr;
-					const std::uintmax_t bytes =
-						std::filesystem::file_size(target / name, sizeErr);
-
-					if (!sizeErr)
-						progress->bytesDone += bytes;
-				}
-
-				report.filesCopied += 1;
-			}
+			report.filesCopied += *written;
 		}
 
 		// One turn per chosen game: one turn when the user picked a

@@ -22,6 +22,7 @@
 #include <objbase.h>      // CoTaskMemFree, the pair of SHGetKnownFolderPath
 #include <shlobj.h>       // SHGetKnownFolderPath
 
+#include <algorithm>
 #include <cwctype>
 #include <expected>
 #include <filesystem>
@@ -300,22 +301,43 @@ namespace OddlyDeployTool
 	}
 
 
-	// The games one folder holds: the folder itself, then each of its
-	// immediate sub folders, which is the shape a folder picked by the
-	// user usually has. This is what the folder picker calls when the
-	// default roots came up empty, and it is the only other way in
+	// The games one folder holds: its immediate sub folders first,
+	// then the folder itself, which is the shape a folder picked by
+	// the user usually has. This is what the folder picker calls
+	// when the default roots came up empty, and it is the only
+	// other way in.
+	//
+	// The scan enters the folders below as well now, so the folder
+	// asked about and one of its own can both see the same game.
+	// A game is one game, so each kind answers once and the sub
+	// folders answer first: the report stays on the folder that
+	// actually holds the files rather than on the one above it
 	inline std::vector<GameSource> DiscoverGamesUnder(
 		const std::filesystem::path& folder)
 	{
 		std::vector<GameSource> found;
 		std::unordered_set<std::wstring> seen;
 
-		ConfirmCandidate(folder, found, seen);
-
 		for (const std::filesystem::path& sub : SubFolders(folder))
 			ConfirmCandidate(sub, found, seen);
 
-		return found;
+		ConfirmCandidate(folder, found, seen);
+
+		std::vector<GameSource> kept;
+
+		for (const GameSource& source : found)
+		{
+			const bool already = std::any_of(kept.begin(), kept.end(),
+				[&source](const GameSource& one)
+				{
+					return one.kind == source.kind;
+				});
+
+			if (!already)
+				kept.push_back(source);
+		}
+
+		return kept;
 	}
 
 

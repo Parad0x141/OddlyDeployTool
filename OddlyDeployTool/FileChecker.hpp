@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #include "RequiredFiles.hpp" // The three lists: Oddysee, Exoddus, release
@@ -92,20 +93,23 @@ namespace OddlyDeployTool
 	// The scan, and the only step of the chain that fails with an
 	// error. A value out and never a member in: no ordering trap, no
 	// "second scan replaces the first" rule to remember, two scans
-	// are two values. Only regular files count, a sub folder is
-	// walked over without being entered
+	// are two values. Only regular files count, and the folders
+	// below the one asked about are entered as well: a store keeps
+	// its game files wherever it likes and the required lists name
+	// files, never the folders they sit in
 	inline std::expected<FoundFiles, std::error_code> ScanFolder(
 		const std::filesystem::path& directory)
 	{
 		FoundFiles found;
 
 		std::error_code err;
-		std::filesystem::directory_iterator it(directory, err);
+		std::filesystem::recursive_directory_iterator it(directory,
+			std::filesystem::directory_options::skip_permission_denied, err);
 
 		if (err)
 			return std::unexpected(err);
 
-		const std::filesystem::directory_iterator end{};
+		const std::filesystem::recursive_directory_iterator end{};
 
 		while (it != end)
 		{
@@ -128,6 +132,50 @@ namespace OddlyDeployTool
 		}
 
 		return found;
+	}
+
+
+	// The same walk as the scan, with the question the scan cannot
+	// answer: where each file sits. The copy needs the path and not
+	// just the name, since a name the required lists hold can live
+	// one level down. A file found twice keeps the first one, and a
+	// folder that cannot be walked comes back empty, which the copy
+	// then answers for by failing on the first name
+	inline std::unordered_map<std::wstring, std::filesystem::path> LocateFiles(
+		const std::filesystem::path& directory)
+	{
+		std::unordered_map<std::wstring, std::filesystem::path> located;
+
+		std::error_code err;
+		std::filesystem::recursive_directory_iterator it(directory,
+			std::filesystem::directory_options::skip_permission_denied, err);
+
+		if (err)
+			return located;
+
+		const std::filesystem::recursive_directory_iterator end{};
+
+		while (it != end)
+		{
+			const bool isRegularFile = it->is_regular_file(err);
+
+			if (err)
+				return located;
+
+			if (isRegularFile)
+			{
+				std::wstring filename = it->path().filename().wstring();
+				ToLowerInPlace(filename);
+				located.emplace(std::move(filename), it->path());
+			}
+
+			it.increment(err);
+
+			if (err)
+				return located;
+		}
+
+		return located;
 	}
 
 

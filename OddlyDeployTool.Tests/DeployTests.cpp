@@ -518,6 +518,48 @@ TEST(Deploy, AFailingCopyKeepsTheOldWww)
 }
 
 
+TEST(Deploy, AGameKeptInSubFoldersStillDeploys)
+{
+	// Some stores keep the game files one level down. The required
+	// list names files and never the folders they sit in, so the
+	// source validates and the copy lands them flat, which is the
+	// only shape the page can download
+	TempDir release;
+	Fill(release.Path(), kReleaseFiles);
+
+	TempDir game;
+	const std::filesystem::path nested = game.Path() / L"GAME DATA";
+	std::filesystem::create_directories(nested);
+	Fill(nested, kOddyseeFiles);
+
+	std::vector<GameSource> games;
+	std::unordered_set<std::wstring> seen;
+	ConfirmCandidate(game.Path(), games, seen);
+
+	ASSERT_EQ(games.size(), 1u)
+		<< "a game one level down is a game all the same";
+
+	TempDir destination;
+
+	const auto report = Deploy(RuntimeSource{ release.Path() }, games,
+		destination.Path(), DeployPolicy::Refuse);
+
+	ASSERT_TRUE(report);
+	EXPECT_EQ(report->filesCopied, kOddyseeDeployed);
+
+	EXPECT_EQ(Entries(destination.Path() / L"www" / L"gamefiles").size(),
+		kOddyseeFiles.size());
+	EXPECT_TRUE(Exists(destination.Path() / L"www" / L"gamefiles" / L"begin.ddv"));
+	EXPECT_FALSE(Exists(destination.Path() / L"www" / L"GAME DATA"))
+		<< "the folder is not copied, only the files are";
+
+	// And the drive was asked for all of it, even though not one of
+	// those files sits where a name on its own would look for it
+	EXPECT_EQ(DeploymentSize(RuntimeSource{ release.Path() }, games),
+		(kReleaseFiles.size() + kOddyseeFiles.size()) * 5);
+}
+
+
 TEST(Deploy, AStagingLeftoverFromAnEarlierRunIsDiscarded)
 {
 	// A run that died between two lines leaves www.tmp behind. It
