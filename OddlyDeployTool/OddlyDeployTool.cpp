@@ -196,7 +196,7 @@ namespace
 		if (!files)
 		{
 			state.releaseReady = false;
-			state.releaseReport = L"This folder could not be read.";
+			state.releaseReport = L"Cannot read the select folder !";
 			return;
 		}
 
@@ -312,8 +312,19 @@ namespace
 	{
 		ImGui::SeparatorText("RELEASE FOLDER");
 
+		// An empty answer is the dialog being closed, and that is
+		// not a folder being judged: the pick already made stays
+		// where it is, the report keeps what it said, and nothing
+		// new is put on the line. The game rows have always worked
+		// this way, and the release row has to as well
 		if (ImGui::Button("Select release folder"))
-			SelectRelease(state, PickFolder(owner, L"Select the release folder"));
+		{
+			const std::filesystem::path picked =
+				PickFolder(owner, L"Select the release folder");
+
+			if (!picked.empty())
+				SelectRelease(state, picked);
+		}
 
 		ImGui::SameLine();
 
@@ -405,7 +416,7 @@ namespace
 		}
 
 		ImGui::TextUnformatted(ToUtf8(state.destination.wstring()).c_str());
-		ImGui::TextColored(Palette::Muted, "the tool writes into %s",
+		ImGui::TextColored(Palette::Muted, "files will be copied to -> %s",
 			ToUtf8((state.destination / kUploadFolder).wstring()).c_str());
 	}
 
