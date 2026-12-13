@@ -159,6 +159,7 @@
     <ClInclude Include="Renderer.hpp" />
     <ClInclude Include="RequiredFiles.hpp" />
     <ClInclude Include="Style.hpp" />
+    <ClInclude Include="Upload.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -175,6 +175,7 @@
     <ClCompile Include="InterfaceTests.cpp" />
     <ClCompile Include="ISOReaderTests.cpp" />
     <ClCompile Include="ManifestTests.cpp" />
+    <ClCompile Include="UploadTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\OddlyDeployTool\Deploy.hpp" />
@@ -185,6 +186,7 @@
     <ClInclude Include="..\OddlyDeployTool\ISOReader.hpp" />
     <ClInclude Include="..\OddlyDeployTool\Manifest.hpp" />
     <ClInclude Include="..\OddlyDeployTool\RequiredFiles.hpp" />
+    <ClInclude Include="..\OddlyDeployTool\Upload.hpp" />
   </ItemGroup>
   <ItemGroup>
     <None Include="fixtures\joliet.iso" />
