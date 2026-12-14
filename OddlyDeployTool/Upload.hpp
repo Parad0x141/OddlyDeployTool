@@ -100,6 +100,12 @@ namespace OddlyDeployTool
 	struct UploadReport
 	{
 		std::size_t filesUploaded = 0;
+
+		// What the server does not hold once the send is over: the
+		// send answered for these files and a check after it found
+		// them gone or cut short. A free host can do that, and no
+		// error of the send would ever say so
+		std::vector<std::wstring> missing;
 	};
 
 
@@ -308,6 +314,28 @@ namespace OddlyDeployTool
 	}
 
 
+	// The three things every transfer of curl here needs: where it
+	// goes, who is asking, and which of the three protocols. curl
+	// copies the strings it is handed, so nothing here has to
+	// outlive the call
+	inline void SetTarget(CURL* curl, const UploadSettings& settings,
+		const std::wstring& remote)
+	{
+		const std::string url = BuildUrl(settings, remote);
+		const std::string identity =
+			ToUtf8(settings.user) + ":" + ToUtf8(settings.password);
+
+		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+		curl_easy_setopt(curl, CURLOPT_USERPWD, identity.c_str());
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeout);
+
+		// The plain one stays plain and the secure one asks the
+		// server for TLS before anything travels
+		if (settings.protocol == UploadProtocol::Ftps)
+			curl_easy_setopt(curl, CURLOPT_USE_SSL, CURLUSESSL_ALL);
+	}
+
+
 	// One file, straight from the disk to the server. Everything
 	// curl needs to know is set here and nowhere else, and the
 	// handle it gets is gone before this function returns. It
@@ -338,14 +366,9 @@ namespace OddlyDeployTool
 		if (curl == nullptr)
 			return std::unexpected(UploadError::TransferFailed);
 
-		const std::string url = BuildUrl(settings, remote);
-		const std::string identity =
-			ToUtf8(settings.user) + ":" + ToUtf8(settings.password);
+		SetTarget(curl, settings, remote);
 
-		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-		curl_easy_setopt(curl, CURLOPT_USERPWD, identity.c_str());
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
-		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, kConnectTimeout);
 
 		// The folders of the server are made on the way up, for
 		// FTP and SFTP alike
@@ -361,11 +384,6 @@ namespace OddlyDeployTool
 		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ReportProgress);
 		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &context);
 
-		// The plain one stays plain and the secure one asks the
-		// server for TLS before anything travels
-		if (settings.protocol == UploadProtocol::Ftps)
-			curl_easy_setopt(curl, CURLOPT_USE_SSL, CURLUSESSL_ALL);
-
 		const CURLcode code = curl_easy_perform(curl);
 
 		curl_easy_cleanup(curl);
@@ -374,6 +392,45 @@ namespace OddlyDeployTool
 			return std::unexpected(CurlError(code));
 
 		return size;
+	}
+
+
+	// What the server really has, asked about one file at a time.
+	// The send answers that the file went out, this answers that
+	// it is still there and whole, which is not the same question:
+	// a host can take a file and drop it a second later, and no
+	// error of the send would ever say so
+	inline bool ServerHas(const UploadSettings& settings,
+		const std::wstring& remote, std::uintmax_t size)
+	{
+		CURL* curl = curl_easy_init();
+
+		if (curl == nullptr)
+			return false;
+
+		SetTarget(curl, settings, remote);
+
+		// Nothing travels: curl only asks for the size of the file
+		curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+
+		const CURLcode code = curl_easy_perform(curl);
+
+		curl_off_t found = -1;
+
+		if (code == CURLE_OK)
+			curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &found);
+
+		curl_easy_cleanup(curl);
+
+		if (code != CURLE_OK)
+			return false;
+
+		// A server that gives no size cannot be called a liar, so
+		// only a size it does give is checked
+		if (found < 0)
+			return true;
+
+		return static_cast<std::uintmax_t>(found) == size;
 	}
 
 
@@ -438,6 +495,21 @@ namespace OddlyDeployTool
 
 			sent += *one;
 			report.filesUploaded += 1;
+		}
+
+		// The proof, once the send is over: every file is asked
+		// about, and the names the server does not have any more
+		// come back with the report rather than stay silent
+		for (const std::filesystem::path& name : *list)
+		{
+			std::error_code err;
+			const std::uintmax_t size =
+				std::filesystem::file_size(www / name, err);
+
+			const std::wstring remote = root + name.generic_wstring();
+
+			if (!ServerHas(settings, remote, err ? 0 : size))
+				report.missing.push_back(name.generic_wstring());
 		}
 
 		return report;

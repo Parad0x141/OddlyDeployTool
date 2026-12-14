@@ -454,6 +454,34 @@ namespace
 	}
 
 
+	// What the upload says when the server did not keep everything.
+	// The names while they are few enough to read, the count when
+	// they are not, exactly like the release line above
+	std::wstring DescribeLost(const std::vector<std::wstring>& lost,
+		std::size_t sent)
+	{
+		if (lost.size() <= kInlineMissingLimit)
+		{
+			std::wstring names;
+
+			for (const std::wstring& name : lost)
+			{
+				if (!names.empty())
+					names += L", ";
+
+				names += name;
+			}
+
+			return L"Sent " + std::to_wstring(sent) +
+				L" files, the server is missing: " + names;
+		}
+
+		return L"Sent " + std::to_wstring(sent) +
+			L" files, the server is missing " +
+			std::to_wstring(lost.size()) + L" of them.";
+	}
+
+
 	// One field of the server form, bound to the wide string the
 	// state keeps: ImGui only speaks UTF8, so the value crosses
 	// once on its way in and once again on its way out
@@ -495,9 +523,21 @@ namespace
 
 				if (report)
 				{
-					outcome.status = L"Uploaded " +
-						std::to_wstring(report->filesUploaded) +
-						L" files to " + settings.host;
+					// A send that went through is only half the
+					// answer: the server has to still have the
+					// files when it is over
+					if (report->missing.empty())
+					{
+						outcome.status = L"Uploaded " +
+							std::to_wstring(report->filesUploaded) +
+							L" files to " + settings.host;
+					}
+					else
+					{
+						outcome.status = DescribeLost(report->missing,
+							report->filesUploaded);
+						outcome.statusIsError = true;
+					}
 				}
 				else
 				{
